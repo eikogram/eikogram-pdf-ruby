@@ -51,7 +51,9 @@ module Eikogram
           when Records::CreateFontIndirectW
             @objects[wire.ih_object.to_i] = font_for(wire.elw)
           when Records::SelectObject then @dc.select(@objects[wire.ih_object.to_i]) || unsupported
-          when Records::DeleteObject then @objects.delete(wire.ih_object.to_i)
+          when Records::DeleteObject
+            handle = wire.ih_object.to_i
+            @objects.delete(handle) if handle.nobits?(0x80000000) # Stock objects are permanent.
           when Records::SetPolyFillMode then @dc.rule = wire.poly_fill_mode == 2 ? :nonzero : :even_odd
           when Records::SetMiterLimit then @dc.miter_limit = wire.miter_limit.to_f
           when Records::SetTextColor then @dc.text_color = DeviceContext.rgb(wire.color)

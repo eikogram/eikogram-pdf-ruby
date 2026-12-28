@@ -13,24 +13,41 @@ module Eikogram
           def font_for(font)
             font = font.log_font unless font.is_a?(Eikogram::Emf::Emr::Binary::LogFont)
             size = font.height.to_i.abs
+            DeviceContext::Font.new(standard_font_name(font), size.zero? ? 12 : size, font.char_set.to_i)
+          end
+
+          def standard_font_name(font)
+            # Keep the selection even when no standard font can reproduce
+            # the run. Both ExtTextOut variants then warn at the drawing record.
+            return if font.char_set == Eikogram::Emf::Text::Ansi::SYMBOL_CHARSET
+            return unless font.escapement.zero? && font.orientation.zero?
+
+            # Report lossy font substitutions once at CreateFontIndirectW.
+            face = font.facename.to_binary_s.encode("UTF-8", "UTF-16LE", invalid: :replace).partition("\0").first
+            unsupported unless supported_font?(font, face)
             style = +""
             style << "Bold" if font.weight >= 700
             style << "Oblique" unless font.italic.zero?
-            name = style.empty? ? "Helvetica" : "Helvetica-#{style}"
-            DeviceContext::Font.new(name, size.zero? ? 12 : size, font.char_set.to_i)
+            style.empty? ? "Helvetica" : "Helvetica-#{style}"
+          end
+
+          def supported_font?(font, face)
+            (face.empty? || face.casecmp?("Arial") || face.casecmp?("Helvetica")) &&
+              font.width.zero? && font.underline.zero? && font.strike_out.zero? &&
+              font.out_precision.zero? && font.clip_precision.zero? && font.quality.zero? && font.pitch_and_family.zero?
           end
 
           def decode_text(wire)
             return "" if wire.n_chars.zero?
+            return unless @dc.font.name
             return wire.text unless wire.is_a?(Records::ExtTextOutA)
 
             bytes = wire.string_bytes
             return unless bytes
 
             result = Eikogram::Emf::Text::Ansi.decode(bytes, @dc.font.charset)
-            # Symbol fonts supply glyph indices. An unknown charset would
-            # silently fall back to Windows-1252 without checking diagnostics.
-            result.string if result.encoding != Encoding::BINARY && result.diagnostics.empty?
+            # An unknown charset would silently fall back to Windows-1252.
+            result.string if result.diagnostics.empty?
           end
 
           def draw_text(wire)

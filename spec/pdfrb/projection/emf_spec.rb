@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require "spec_helper"
+require "eikogram-emf"
+require "eikogram/emf/emr/binary/font"
 
 RSpec.describe Pdfrb::Projection::Emf do
   def parse(name)
@@ -129,6 +131,36 @@ RSpec.describe Pdfrb::Projection::Emf do
               *runs, records::LineTo.new(origin: { x: 0, y: 0 }))
     end
 
+    def font_projection(*runs, **attributes)
+      font = Eikogram::Emf::Emr::Binary::LogFont.new(height: -20, **attributes)
+      adapter(records::CreateFontIndirectW.new(i_type: 82, ih_object: 1, body: font.to_binary_s),
+              records::SelectObject.new(ih_object: 1), *runs)
+    end
+
+    it "warns instead of interpreting symbol glyphs as letters in either ExtTextOut variant" do
+      wide = records::ExtTextOutW.new(i_type: 84, n_chars: 3, off_string: 76, trailing: "abc".encode("UTF-16LE").b)
+      result = font_projection(wide, ansi_text("abc"), char_set: 2)
+      expect(result.warnings).to eq([described_class::UnsupportedRecord.new(type_id: 84, offset: nil),
+                                     described_class::UnsupportedRecord.new(type_id: 83, offset: nil)])
+      expect(Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content).not_to include("BT")
+    end
+
+    [{ escapement: 900, orientation: 900 }, { escapement: -450 }, { orientation: 900 }].each do |angles|
+      it "warns instead of painting horizontal text for #{angles}" do
+        result = font_projection(text_pair("AB"), **angles)
+        expect(result.warnings).to eq([described_class::UnsupportedRecord.new(type_id: 84, offset: nil)])
+        expect(Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content).not_to include("BT")
+      end
+    end
+
+    [{ underline: 1 }, { strike_out: 1 }, { width: 12 }, { facename: "Unlisted".ljust(32, "\0").codepoints }].each do |attributes|
+      it "reports the font record when approximating #{attributes.keys.first}" do
+        result = font_projection(ansi_text("abc"), **attributes)
+        expect(result.warnings).to eq([described_class::UnsupportedRecord.new(type_id: 82, offset: nil)])
+        expect(Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content).to include("(abc) Tj")
+      end
+    end
+
     it "decodes ANSI with the selected Russian font and warns for Cyrillic outside WinAnsi" do
       font = Eikogram::Emf::Emr::Binary::LogFont.new(char_set: 204, height: -12)
       result = adapter(records::CreateFontIndirectW.new(ih_object: 1, body: font.to_binary_s),
@@ -181,6 +213,26 @@ RSpec.describe Pdfrb::Projection::Emf do
                        records::LineTo.new(origin: { x: 10, y: 7 }))
       expect(stream.lines.grep(/ cm$/)).to eq(["1 0 0 -1 0 151 cm\n"])
       expect(stream).to include("1 w\n", "0 0 m\n100 70 l\nS")
+    end
+
+    it "uses a solid stroke for an all-zero user dash array while preserving valid zero entries" do
+      line = records::Polyline.new(cptl: 3, aptl: points)
+      pen = { pen_style: 0x10007, width: 3, num_style_entries: 2, color: { blue: 255 } }
+      stream = project(records::ExtCreatePen.new(**pen, ih_pen: 1, style_entries: [0, 0]),
+                       records::SelectObject.new(ih_object: 1), line,
+                       records::ExtCreatePen.new(**pen, ih_pen: 2, style_entries: [0, 4]),
+                       records::SelectObject.new(ih_object: 2), line)
+      expect(stream.lines.grep(/ d$/)).to eq(["[0 4] 0 d\n"])
+      expect(stream.scan("0 0 1 RG\n3 w\n").size).to eq(2)
+      expect(stream.scan("50 60 l\nS\n").size).to eq(2)
+    end
+
+    it "keeps WHITE_BRUSH selectable after DeleteObject on its stock handle" do
+      result = adapter(records::SelectObject.new(i_type: 37, ih_object: 0x80000004),
+                       records::DeleteObject.new(i_type: 40, ih_object: 0x80000000),
+                       records::SelectObject.new(i_type: 37, ih_object: 0x80000000), records::Rectangle.new(rcl_box: box))
+      expect(result.warnings).to be_empty
+      expect(Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content).to include("1 g\n10 20 110 55 re\nB*")
     end
 
     it "maps cosmetic pen geometry through a nonuniform viewport but scales geometric strokes with it" do

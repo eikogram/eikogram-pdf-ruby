@@ -87,7 +87,9 @@ module Eikogram
           def apply_pen(canvas)
             canvas.stroke_color(pen.color)
             canvas.line_width = pen.width
-            canvas.dash = pen.dash unless pen.dash.empty?
+            # A PDF dash pattern must contain a positive length. Each stroke
+            # starts with the solid default in its own graphics state.
+            canvas.dash = pen.dash if pen.dash.any?(&:positive?)
             canvas.line_cap = [1, 2, 0].fetch((pen.style >> 8) & 15, 1)
             canvas.line_join = [1, 2, 0].fetch((pen.style >> 12) & 15, 1)
             canvas.miter_limit = miter_limit if miter_limit.finite? && miter_limit >= 1
