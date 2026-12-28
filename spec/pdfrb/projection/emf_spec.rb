@@ -119,6 +119,16 @@ RSpec.describe Pdfrb::Projection::Emf do
       records::ExtTextOutA.new(i_type: 83, n_chars: bytes.bytesize, off_string: 76, trailing: bytes.b)
     end
 
+    def text_pair(text, dx: [10, 10])
+      records::ExtTextOutW.new(i_type: 84, n_chars: 2, off_string: 76, off_dx: 80,
+                               trailing: text.encode("UTF-16LE").b + dx.pack("l<*"))
+    end
+
+    def aligned_runs(mode, *runs)
+      project(records::SetTextAlign.new(text_align_mode: mode), records::MoveToEx.new(origin: { x: 100, y: 50 }),
+              *runs, records::LineTo.new(origin: { x: 0, y: 0 }))
+    end
+
     it "decodes ANSI with the selected Russian font and warns for Cyrillic outside WinAnsi" do
       font = Eikogram::Emf::Emr::Binary::LogFont.new(char_set: 204, height: -12)
       result = adapter(records::CreateFontIndirectW.new(ih_object: 1, body: font.to_binary_s),
@@ -133,14 +143,36 @@ RSpec.describe Pdfrb::Projection::Emf do
     end
 
     it "advances TA_UPDATECP by all signed distances even when the glyphs cannot be encoded" do
-      skipped = records::ExtTextOutW.new(i_type: 84, n_chars: 2, off_string: 76, off_dx: 80,
-                                         trailing: "АБ".encode("UTF-16LE").b + [17, -3].pack("l<*"))
+      skipped = text_pair("АБ", dx: [17, -3])
       result = adapter(records::SetTextAlign.new(text_align_mode: 25), records::MoveToEx.new(origin: points.first),
                        skipped, positioned_text([3, 4, 5]), records::LineTo.new(origin: points.last))
       expect(result.warnings).to eq([described_class::UnsupportedRecord.new(type_id: 84, offset: nil)])
       stream = Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content
       expect(stream).to include("1 0 0 -1 24 20 cm", "36 20 m\n50 60 l")
       expect(stream.lines.grep(/ Tj$/)).to eq(["(A) Tj\n", "(B) Tj\n", "(C) Tj\n"])
+    end
+
+    it "moves TA_RIGHT | TA_UPDATECP to the left edge after each run" do
+      stream = aligned_runs(3, text_pair("AB"), text_pair("CD"))
+      expect(stream.scan(/^1 0 0 -1 (\d+) 58\.616 cm$/).flatten).to eq(%w[80 60])
+      expect(stream).to include("60 50 m\n0 0 l\nS")
+    end
+
+    it "keeps TA_CENTER | TA_UPDATECP at the center of the run" do
+      stream = aligned_runs(7, text_pair("AB"))
+      expect(stream).to include("1 0 0 -1 90 58.616 cm", "100 50 m\n0 0 l\nS")
+    end
+
+    it "moves left by the signed advance of a skipped right-aligned run" do
+      stream = aligned_runs(3, text_pair("АБ", dx: [17, -3]))
+      expect(stream).not_to include("BT")
+      expect(stream).to include("86 50 m\n0 0 l\nS")
+    end
+
+    it "keeps the current position for a skipped centered run" do
+      stream = aligned_runs(7, text_pair("АБ"))
+      expect(stream).not_to include("BT")
+      expect(stream).to include("100 50 m\n0 0 l\nS")
     end
 
     it "keeps a cosmetic pen one device unit wide under a tenfold world transform" do

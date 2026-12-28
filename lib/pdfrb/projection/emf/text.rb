@@ -46,7 +46,7 @@ module Eikogram
             text = decode_text(wire)
             unless text&.each_codepoint&.all? { |cp| Pdf::Font::Encoding::WinAnsiEncoding.encodable?(cp) }
               # TA_UPDATECP still consumes the explicit advance of a skipped run.
-              @dc.position = [@dc.position.first + dx.sum, @dc.position.last] if dx && @dc.align.odd?
+              update_text_position(dx.sum) if dx
               return unsupported
             end
 
@@ -85,10 +85,22 @@ module Eikogram
             end
           end
 
+          # TA_UPDATECP moves to the opposite edge of the run. Centered
+          # text leaves the anchor unchanged, as does the vertical alignment.
+          def update_text_position(advance)
+            return unless @dc.align.odd?
+
+            x, y = @dc.position
+            case @dc.align & 6
+            when 0 then @dc.position = [x + advance, y]
+            when 2 then @dc.position = [x - advance, y]
+            end
+          end
+
           def text_origin(reference, advance, ascent, descent)
             align = @dc.align
             x, y = align.odd? ? @dc.position : [reference.x.to_i, reference.y.to_i]
-            @dc.position = [x + advance, y] if align.odd?
+            update_text_position(advance)
             case align & 6
             when 2 then x -= advance
             when 6 then x -= advance / 2.0
