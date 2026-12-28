@@ -94,6 +94,86 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
     end
   end
 
+  it "accepts a program built directly from typed operators without literal nodes" do
+    operators = Eikogram::Postscript::Model::Operators
+    body = [
+      operators::Path::Moveto.new(x: 12, y: 8),
+      operators::Path::Lineto.new(x: 20, y: 30),
+      operators::Painting::Stroke.new,
+    ]
+    program = Eikogram::Postscript::Model::Program.new(body: body)
+    adapter = described_class.new(program)
+    expect(adapter.document.pages.first.decoded_content).to eq("12 8 m\n20 30 l\nS\n")
+    expect(adapter.warnings).to be_empty
+  end
+
+  context "with arithmetic operands" do
+    let(:source) do
+      <<~PS
+        0.5 0.5 add 0 0 setrgbcolor
+        3 2 div setlinewidth
+        10 2 mul 30 moveto 50 50 lineto stroke
+        0 0 1 1 add 1 rectfill
+      PS
+    end
+
+    it "paints with the computed colour, width, coordinates and rectangle dimensions" do
+      expect(content).to eq(<<~CONTENT)
+        1 0 0 rg
+        1 0 0 RG
+        1.5 w
+        20 30 m
+        50 50 l
+        S
+        0 0 2 1 re
+        f
+      CONTENT
+      expect(projection.warnings).to be_empty
+      expect(Eikogram::Pdf::Lens.validate(bytes).valid).to be(true)
+    end
+  end
+
+  context "with numeric definitions" do
+    let(:source) { "/a 10 def a a moveto /b a 2 mul 5 add def b a lineto stroke" }
+
+    it "resolves each name use and chained expressions from the program body" do
+      expect(content).to eq("10 10 m\n25 10 l\nS\n")
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with unresolved operands" do
+    let(:source) do
+      <<~PS
+        1 0 div 0 0 setrgbcolor
+        4 sqrt setlinewidth
+        missing 30 moveto
+        0 0 3 0 div 5 rectfill
+        0 0 2 3 rectstroke
+      PS
+    end
+
+    it "warns on the failed computations and their consumers and resumes with fresh operands" do
+      expect(content).to eq("0 0 2 3 re\nS\n")
+      expected = {
+        2 => "div", 5 => "setrgbcolor", 7 => "sqrt", 8 => "setlinewidth",
+        9 => "missing", 11 => "moveto", 16 => "div", 18 => "rectfill"
+      }
+      expect(projection.warnings).to eq(expected.map do |index, name|
+        described_class::UnsupportedOperator.new(operator: name, body_index: index)
+      end)
+    end
+  end
+
+  context "with a computed value before the first literal" do
+    let(:source) { "count setlinewidth 5 6 7 8 rectstroke" }
+
+    it "does not treat a placeholder as a hand-built operator's width" do
+      expect(content).to eq("5 6 7 8 re\nS\n")
+      expect(projection.warnings.map(&:operator)).to eq(%w[count setlinewidth])
+    end
+  end
+
   context "with unknown and unimplemented operators" do
     let(:source) { "mystery 1 0 0 sethsbcolor 5 6 7 8 rectstroke" }
 

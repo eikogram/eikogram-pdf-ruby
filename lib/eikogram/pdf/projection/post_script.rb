@@ -8,11 +8,12 @@ module Eikogram
       # use the same Letter page as Document::Pages#add.
       class PostScript < Base
         Projection.require_optional("eikogram-postscript")
+        autoload :Operands, "eikogram/pdf/projection/post_script/operands"
         autoload :Path, "eikogram/pdf/projection/post_script/path"
 
         UnsupportedOperator = Data.define(:operator, :body_index)
         Literals = Eikogram::Postscript::Model::Literals
-        private_constant :Literals, :Path
+        private_constant :Literals, :Operands, :Path
 
         attr_reader :warnings
 
@@ -24,11 +25,15 @@ module Eikogram
           @states = []
           @path = Path.new
           @font = [:Helvetica, 12]
-          @fonts = []
+          @operands = Operands.new
           program.body.each_with_index do |node, index|
-            next unless node.is_a?(Eikogram::Postscript::Model::Operator)
+            next if node.is_a?(Eikogram::Postscript::Model::Program::DSCMarker)
 
-            project(node, index)
+            if node.is_a?(Eikogram::Postscript::Model::Operator)
+              project(node, index)
+            else
+              @operands.push(node)
+            end
           end
           restore_state until @states.empty?
           warnings.freeze
@@ -39,6 +44,14 @@ module Eikogram
         def project(op, index)
           return unsupported(op, index) if @page_finished
 
+          resolved = @operands.resolve(op)
+          return unsupported(op, index) unless resolved
+          return if resolved == :consumed
+
+          draw(resolved, index)
+        end
+
+        def draw(op, index)
           case op.visit_name
           when "newpath" then @path = Path.new
           when "moveto" then @path.move_to(op.x, op.y)
@@ -64,7 +77,9 @@ module Eikogram
           when "findfont", "scalefont", "setfont" then select_font(op, index)
           when "show" then show(op, index)
           when "showpage" then @page_finished = true
-          else unsupported(op, index)
+          else
+            @operands.invalidate(op)
+            unsupported(op, index)
           end
         end
 
@@ -132,16 +147,16 @@ module Eikogram
               unsupported(op, index)
               name = "Helvetica"
             end
-            @fonts << [name.to_sym, 1]
+            @operands.push_font(name.to_sym, 1)
           when "scalefont"
-            return unsupported(op, index) if @fonts.empty?
+            return unsupported(op, index) unless op.font.is_a?(Array)
 
-            name, scale = @fonts.pop
-            @fonts << [name, scale * op.size]
+            name, scale = op.font
+            @operands.push_font(name, scale * op.size)
           when "setfont"
-            return unsupported(op, index) if @fonts.empty?
+            return unsupported(op, index) unless op.font.is_a?(Array)
 
-            @font = @fonts.pop
+            @font = op.font
           end
         end
 
