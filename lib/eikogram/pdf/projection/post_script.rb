@@ -152,10 +152,28 @@ module Eikogram
 
           name, size = @font
           font = document.fonts.add(name)
-          text = op.text.bytes
+          text = encoded_text(op.text.bytes, font)
+          return unsupported(op, index) unless text
+
           canvas.text(text, at: @path.point, font: font, size: size)
           width = document.fonts.measure_text(text, font: font, size: size)
           @path.move_to(*@path.relative(width, 0))
+        end
+
+        # Both Canvas and the width lookup need the destination font's
+        # bytes. Fonts with their own encoding keep the original codes.
+        def encoded_text(bytes, font)
+          encoding = document.fonts.encoding_for(font)
+          return bytes unless encoding
+
+          source = Font::Encoding::StandardEncoding::TABLE
+          destination = Font::Encoding.reverse_table_for(encoding)
+          bytes.each_byte.with_object("".b) do |code, text|
+            byte = destination[source[code]]
+            return unless byte
+
+            text << byte
+          end
         end
       end
     end

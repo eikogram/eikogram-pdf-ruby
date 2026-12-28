@@ -160,6 +160,46 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
     end
   end
 
+  context "with Adobe StandardEncoding text" do
+    let(:source) do
+      "/Helvetica findfont 10 scalefont setfont 0 20 moveto (`') show <D0A9C1> show (X) show"
+    end
+
+    it "maps literal and hex strings to the same glyphs in WinAnsi" do
+      expect(projection.warnings).to be_empty
+      expect(content).to include("(\x91\x92) Tj".b, "(\x97'`) Tj".b)
+      expect(Eikogram::Pdf::Lens.validate(bytes).valid).to be(true)
+    end
+
+    it "advances by the emitted glyph widths, including straight and curly quotes" do
+      # Helvetica AFM widths: 222 + 222, then 1000 + 191 + 333.
+      expect(content).to include("4.44 20 Tm", "19.68 20 Tm")
+    end
+  end
+
+  context "with an undefined code or a glyph missing from WinAnsi" do
+    let(:source) { "10 20 moveto <80> show <AE> show (?) show" }
+
+    it "warns on each unsupported show without silently substituting or advancing" do
+      expected = [
+        described_class::UnsupportedOperator.new(operator: "show", body_index: 4),
+        described_class::UnsupportedOperator.new(operator: "show", body_index: 6),
+      ]
+      expect(projection.warnings).to eq(expected)
+      expect(content.scan(" Tj").size).to eq(1)
+      expect(content).to include("10 20 Tm\n/F1 12 Tf\n(?) Tj")
+    end
+  end
+
+  context "with a font-specific encoding" do
+    let(:source) { "/Symbol findfont 10 scalefont setfont 0 20 moveto <27A9> show (A) show" }
+
+    it "keeps the native codes and measures the Symbol glyphs suchthat and heart" do
+      expect(projection.warnings).to be_empty
+      expect(content).to include("('\xA9) Tj".b, "11.92 20 Tm")
+    end
+  end
+
   context "with arcs" do
     let(:source) { "10 10 5 0 360 arc closepath stroke 0 0 moveto 10 10 5 0 -90 arcn stroke" }
 
