@@ -1,0 +1,78 @@
+# frozen_string_literal: true
+
+module Eikogram
+  module Pdf
+    module Projection
+      class Emf
+        # Standard PDF fonts keep output independent of local font discovery.
+        module Text
+          private
+
+          def font_for(font)
+            font = font.log_font unless font.is_a?(Eikogram::Emf::Emr::Binary::LogFont)
+            size = font.height.to_i.abs
+            style = +""
+            style << "Bold" if font.weight >= 700
+            style << "Oblique" unless font.italic.zero?
+            name = style.empty? ? "Helvetica" : "Helvetica-#{style}"
+            DeviceContext::Font.new(name, size.zero? ? 12 : size)
+          end
+
+          def draw_text(wire)
+            options = wire.f_options.to_i
+            # ETO_GLYPH_INDEX needs the original font's glyph mapping.
+            return unsupported if options.anybits?(0x10 | 0x2000)
+
+            text = wire.text
+            return unsupported if text.nil? && wire.n_chars.positive?
+            return unsupported if text && !text.each_codepoint.all? { |cp| Pdf::Font::Encoding::WinAnsiEncoding.encodable?(cp) }
+
+            drawing(@dc.transform) do
+              text_rectangle(wire.rcl, options) if options.nobits?(0x100) && options.anybits?(6)
+              show_text(text, wire) unless text.to_s.empty?
+            end
+          end
+
+          def text_rectangle(rect, options)
+            box = [rect.left.to_i, rect.top.to_i, rect.right - rect.left, rect.bottom - rect.top]
+            canvas.fill_color(@dc.background).rectangle(*box).fill if options.anybits?(2)
+            canvas.rectangle(*box).clip if options.anybits?(4)
+          end
+
+          def show_text(text, wire)
+            resource = document.fonts.add(@dc.font.name)
+            size = @dc.font.size
+            width = document.fonts.measure_text(text, font: resource, size: size)
+            advance = wire.dx&.sum { |n| n >= 0x80000000 ? n - 0x100000000 : n } || width
+            metrics = document.fonts.metrics_for(resource) || {}
+            ascent = metrics.fetch(:ascent, 800) * size / 1000.0
+            descent = metrics.fetch(:descent, -200) * size / 1000.0
+            x, y = text_origin(wire.ptl_reference, advance, ascent, descent)
+            if @dc.opaque
+              canvas.fill_color(@dc.background).rectangle(x, y - ascent, advance, ascent - descent).fill
+            end
+            # Counter the page reflection about the baseline. Fit the run to
+            # the EMR text advance, which may differ from the substitute font.
+            canvas.concat(width.positive? ? advance / width.to_f : 1, 0, 0, -1, x, y)
+            canvas.fill_color(@dc.text_color).text(text, at: [0, 0], font: resource, size: size)
+          end
+
+          def text_origin(reference, advance, ascent, descent)
+            align = @dc.align
+            x, y = align.odd? ? @dc.position : [reference.x.to_i, reference.y.to_i]
+            @dc.position = [x + advance, y] if align.odd?
+            case align & 6
+            when 2 then x -= advance
+            when 6 then x -= advance / 2.0
+            end
+            case align & 24
+            when 0 then y += ascent
+            when 8 then y += descent
+            end
+            [x, y]
+          end
+        end
+      end
+    end
+  end
+end

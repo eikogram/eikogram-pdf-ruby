@@ -5,6 +5,7 @@ module Eikogram
     # Adapters that draw a source model onto a PDF page.
     module Projection
       autoload :Base, "eikogram/pdf/projection/base"
+      autoload :Emf, "pdfrb/projection/emf"
 
       # Load a source gem only when its adapter needs it. Leave errors
       # from dependencies inside an installed gem intact.

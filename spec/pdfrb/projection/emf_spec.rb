@@ -1,0 +1,160 @@
+# frozen_string_literal: true
+
+require "spec_helper"
+
+RSpec.describe Pdfrb::Projection::Emf do
+  def parse(name)
+    Eikogram::Emf.parse(read_fixture("projection", "emf", "#{name}.emf"))
+  end
+
+  def pdf(projection)
+    io = StringIO.new("".b)
+    projection.document.write(io: io)
+    io.string
+  end
+
+  # Copied verbatim from eikogram-emf's spec/fixtures/{emf,emf-color-text}.
+  %w[test-023 test-027 test-152 text-align].each do |name|
+    it "projects #{name} to a deterministic, Lens-valid PDF" do
+      bytes = pdf(described_class.new(parse(name)))
+      expect(Eikogram::Pdf::Lens.validate(bytes).valid).to be(true)
+      expect(pdf(described_class.new(parse(name)))).to eq(bytes)
+    end
+  end
+
+  let(:projection) { described_class.new(parse(name)) }
+  let(:page) { Eikogram::Pdf.parse(pdf(projection)).pages.first }
+  let(:content) { page.decoded_content }
+
+  context "with a world-transformed polygon" do
+    let(:name) { "test-023" }
+
+    it "maps the offset header bounds and composes the world transform with the page reflection" do
+      expect(page.media_box).to eq([8, 8, 238, 143])
+      expect(content).to start_with("1 0 0 -1 0 151 cm\n")
+      expect(content).to include("0.9605532884597778 0 0 0.9402791261672974 -168.89959716796875 -82.50568389892578 cm")
+    end
+
+    it "paints with the selected pen, brush and default alternate rule" do
+      expect(content).to include("0 0 0 RG\n1 w", "1 0.8 0.403921568627451 rg\n311 125 m\n292 109 l", "348 96 l\nh\nB*")
+    end
+
+    it "reports unsupported records by type and source offset and keeps drawing" do
+      expect(projection.warnings).to include(described_class::UnsupportedRecord.new(type_id: 70, offset: 152))
+      expect(content).to include("311 125 m")
+    end
+  end
+
+  context "with a polygon and a polyline" do
+    let(:name) { "test-027" }
+
+    it "scales logical units into the viewport, then changes pens and strokes the open line" do
+      expect(content).to include("0.03825136612021858 0 0 0.03781094527363184 0 0 cm",
+                                 "1429 970 m\n1199 635 l", "1429 970 l\nh\nB",
+                                 "0.30980392156862746 0.011764705882352941 0.49411764705882355 RG\n8 w",
+                                 "591 485 m\n573 476 l", "944 696 l\nS")
+    end
+  end
+
+  context "with a bracketed Bézier path" do
+    let(:name) { "test-152" }
+
+    it "uses the extended pen and fills and strokes the entire figure once" do
+      expect(page.media_box).to eq([74, -711, 326, -515])
+      expect(content).to include("1 0 0 -1 0 -1226 cm", "15 w", "1 1 1 rg\n920 -2126 m\n280 -2126 280 -2126 280 -2126 c")
+      expect(content.scan(/ c$/).size).to eq(11)
+      expect(content.lines.grep(/^B/)).to eq(["B\n"])
+    end
+  end
+
+  context "with ExtTextOutW" do
+    let(:name) { "text-align" }
+
+    it "draws upright aligned text and advances the current position under TA_UPDATECP" do
+      expect(content).to include("64 40 m\n76 40 l\nS", "0 0 -1 167 110 cm", "/F1 20 Tf\n(C-base) Tj",
+                                 "0 0 -1 20 270 cm", "(update) Tj", "0 0 -1 86 270 cm", "(-cp) Tj")
+      expect(page.resources[:Font]).not_to be_nil
+    end
+  end
+
+  describe "record sequences" do
+    let(:box) { { left: 10, top: 20, right: 120, bottom: 75 } }
+    let(:points) { [{ x: 10, y: 20 }, { x: 30, y: 40 }, { x: 50, y: 60 }] }
+
+    def records
+      Eikogram::Emf::Emr::Binary::Records
+    end
+
+    def project(*wires)
+      wrapped = wires.map { |wire| Eikogram::Emf::Model::Emr::Records::WireAdapter.new(wire: wire) }
+      model = Eikogram::Emf::Model::Metafile.new(format: :emf, header: parse("test-023").header, records: wrapped)
+      Eikogram::Pdf.parse(pdf(described_class.new(model))).pages.first.decoded_content
+    end
+
+    it "intersects a rectangle with a closed path and restores the original clip and selections" do
+      polygon = records::Polygon.new(cptl: 3, aptl: points)
+      stream = project(records::SaveDc.new, records::IntersectClipRect.new(rcl_clip: box),
+                       records::BeginPath.new, records::MoveToEx.new(origin: points.first),
+                       records::PolylineTo.new(cptl: 2, aptl: points.drop(1)), records::CloseFigure.new,
+                       records::EndPath.new, records::SelectClipPath.new(region_mode: 1),
+                       records::SelectObject.new(ih_object: 0x80000008), polygon,
+                       records::RestoreDc.new(saved_dc: -1), polygon)
+      expect(stream).to include("10 20 110 55 re\nW\nn\n10 20 m\n30 40 l\n50 60 l\nh\nW*\nn", "h\nf*\nQ")
+      expect(stream.scan(/^W/).size).to eq(2)
+      expect(stream).to end_with("h\nB*\nQ\n")
+    end
+
+    it "keeps a finished path separate from other drawing and discards aborted figures" do
+      stream = project(records::BeginPath.new, records::MoveToEx.new(origin: points.first),
+                       records::LineTo.new(origin: points.last), records::AbortPath.new,
+                       records::BeginPath.new, records::Rectangle.new(rcl_box: box), records::EndPath.new,
+                       records::PolyBezier.new(cptl: 4, aptl: points + [points.first]), records::FillPath.new)
+      expect(stream).to include("10 20 m\n30 40 50 60 10 20 c\nS", "10 20 110 55 re\nf*")
+      expect(stream).not_to include("50 60 l")
+    end
+
+    it "strokes mixed line and Bézier segments and closes the last PolyDraw16 figure" do
+      stream = project(records::BeginPath.new,
+                       records::PolyDraw16.new(cpts: 5, apts: points + points.take(2), ab_types: [6, 2, 4, 4, 5]),
+                       records::EndPath.new, records::StrokePath.new)
+      expect(stream).to include("10 20 m\n30 40 l\n50 60 10 20 30 40 c\nh\nS")
+    end
+
+    it "uses one paint operation for multiple polygons and respects a null brush and dashed pen" do
+      stream = project(records::CreatePen.new(ih_pen: 1, pen_style: 1, width: { x: 2 }, color: { red: 255 }),
+                       records::SelectObject.new(ih_object: 1), records::SelectObject.new(ih_object: 0x80000005),
+                       records::PolyPolygon16.new(n_polys: 2, a_poly_counts: [3, 3], c_pts_total: 6,
+                                                  apts: points + points.reverse))
+      expect(stream).to include("1 0 0 RG\n2 w", "[6 2] 0 d", "50 60 l\nh\n50 60 m", "10 20 l\nh\nS")
+    end
+
+    it "replaces an exclusion clip and keeps the new clip fixed when the world transform changes" do
+      line = records::Polyline.new(cptl: 3, aptl: points)
+      stream = project(records::ExcludeClipRect.new(rcl_clip: box), line,
+                       records::BeginPath.new, records::Rectangle.new(rcl_box: box), records::EndPath.new,
+                       records::SelectClipPath.new(region_mode: 5),
+                       records::SetWorldTransform.new(xform: { m11: 2, m22: 2 }), line)
+      expect(stream).to include("8 8 230 135 re\n10 20 110 55 re\nW*\nn", "10 20 110 55 re\nW*\nn\n2 0 0 2 0 0 cm")
+      expect(stream.scan(/^W/).size).to eq(2)
+    end
+
+    it "replaces, multiplies and resets world transforms without accumulating PDF matrices" do
+      line = records::Polyline.new(cptl: 3, aptl: points)
+      shift = { m11: 1, m22: 1, dx: 4, dy: 7 }
+      scale = { m11: 2, m22: 3 }
+      stream = project(records::SetWorldTransform.new(xform: shift),
+                       records::ModifyWorldTransform.new(xform: scale, modify_mode: 2), line,
+                       records::SetWorldTransform.new(xform: shift),
+                       records::ModifyWorldTransform.new(xform: scale, modify_mode: 3), line,
+                       records::ModifyWorldTransform.new(modify_mode: 1), line)
+      expect(stream.lines.grep(/ cm$/)).to eq(["1 0 0 -1 0 151 cm\n", "2 0 0 3 4 7 cm\n", "2 0 0 3 8 21 cm\n"])
+    end
+
+    it "clips ANSI text to its opaque rectangle and uses the selected text color" do
+      stream = project(records::SetTextColor.new(color: { blue: 255 }),
+                       records::ExtTextOutA.new(ptl_reference: points.first, n_chars: 3, off_string: 76,
+                                                f_options: 6, rcl: box, trailing: "Hi!\0".b))
+      expect(stream).to include("10 20 110 55 re\nf\n10 20 110 55 re\nW\nn", "0 0 1 rg\nBT", "(Hi!) Tj")
+    end
+  end
+end
