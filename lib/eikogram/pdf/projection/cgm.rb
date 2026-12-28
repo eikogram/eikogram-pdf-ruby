@@ -21,13 +21,14 @@ module Eikogram
           @default_extent = model.vdc_type == :real ? 1 : 32_767
           raise ValidationError.new("CGM has no picture", field_name: :picture) if model.pictures.empty?
 
-          super(bbox: bounds(model.pictures.first), scale:)
-          pictures = model.pictures.each_with_index
+          boxes = model.pictures.map { |picture| bounds(picture) }
+          super(bbox: boxes.first, scale:)
+          pictures = boxes.each_with_index
           model.each do |element|
             if element.name == "BEGIN PICTURE"
-              picture, index = pictures.next
-              add_page(bbox: bounds(picture), scale:) unless index.zero?
-              start_picture
+              box, index = pictures.next
+              add_page(bbox: box, scale:) unless index.zero?
+              start_picture(box, scale)
             end
             project(element)
           end
@@ -50,8 +51,8 @@ module Eikogram
           [x1, y2, x2, y1]
         end
 
-        def start_picture
-          @attributes = Attributes.new(canvas, @state, @fonts)
+        def start_picture(box, scale)
+          @attributes = Attributes.new(canvas, @state, @fonts, viewport_width: (box[2] - box[0]).abs, scale:)
           @clip = nil
           @clipping = true
         end
@@ -66,8 +67,9 @@ module Eikogram
           case element.name
           when "NO-OP", "BEGIN METAFILE", "END METAFILE", "BEGIN PICTURE BODY",
                "METAFILE VERSION", "METAFILE DESCRIPTION", "METAFILE ELEMENT LIST", "FONT LIST",
-               "CHARACTER CODING ANNOUNCER", "MAXIMUM COLOUR INDEX", "VDC EXTENT", "SCALING MODE"
+               "CHARACTER CODING ANNOUNCER", "MAXIMUM COLOUR INDEX", "VDC EXTENT"
             # Structural elements, metadata and descriptors already consumed by the model.
+          when "SCALING MODE" then unsupported(element) if params.mode == :metric
           when "END PICTURE" then @attributes = nil
           when "CLIP RECTANGLE" then @clip = params
           when "CLIP INDICATOR" then @clipping = params.meaning == :on
@@ -123,9 +125,21 @@ module Eikogram
         def ellipse(params)
           x, y = point(params.centre)
           (ax, ay), (bx, by) = params.conjugate_diameter_endpoints.map { |p| point(p) }
-          # Map the unit circle onto both conjugate radii, including skew.
-          # Restore the CTM before stroking so the pen keeps its width.
-          canvas.concat(ax - x, ay - y, bx - x, by - y, x, y) { canvas.circle(0, 0, 1) }
+          # Each quarter runs from radius u to radius v, with tangents v
+          # and -u. Map the cubic controls directly so the pen and graphics
+          # state stay unchanged from path construction through painting.
+          ux = ax - x
+          uy = ay - y
+          vx = bx - x
+          vy = by - y
+          k = 4 * (Math.sqrt(2) - 1) / 3
+          canvas.move_to(ax, ay)
+          4.times do
+            canvas.curve_to(x + ux + (k * vx), y + uy + (k * vy),
+                            x + vx + (k * ux), y + vy + (k * uy), x + vx, y + vy)
+            ux, uy, vx, vy = vx, vy, -ux, -uy
+          end
+          canvas.close_path
         end
 
         def polybezier(element)

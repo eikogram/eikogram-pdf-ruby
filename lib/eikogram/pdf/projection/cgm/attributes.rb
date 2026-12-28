@@ -13,13 +13,19 @@ module Eikogram
           })
           private_constant :Pen, :DASHES
 
-          def initialize(canvas, state, fonts)
+          def initialize(canvas, state, fonts, viewport_width:, scale:)
             @canvas = canvas
             @state = state
             @fonts = fonts
+            # Canvas widths are in VDC units. The PDF device's nominal pen
+            # is one point, independent of the page's VDC-to-point scale.
+            @width_units = {
+              absolute: 1, scaled: 1.0 / scale, fractional: viewport_width,
+              millimetre: 72.0 / 25.4 / scale
+            }
             @table = { 0 => [:rgb, 1, 1, 1] }
-            @line = Pen.new(1, 1, 1)
-            @edge = Pen.new(1, 1, 1)
+            @line = Pen.new(1, @width_units[:scaled], 1)
+            @edge = Pen.new(1, @width_units[:scaled], 1)
             @interior = :hollow
             @fill = @text = 1
             @height = 12
@@ -38,7 +44,10 @@ module Eikogram
 
               pen(element).type = params.value
             when "LINE WIDTH", "EDGE WIDTH"
-              pen(element).width = params.value.to_f
+              unit = @width_units[params.mode]
+              return yield unless unit
+
+              pen(element).width = params.value.to_f * unit
             when "LINE COLOUR", "EDGE COLOUR"
               pen(element).colour = params.value
             when "EDGE VISIBILITY" then @edges = params.meaning == :on

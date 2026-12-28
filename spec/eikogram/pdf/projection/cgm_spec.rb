@@ -51,7 +51,7 @@ RSpec.describe Eikogram::Pdf::Projection::Cgm do
       S
     PDF
     expect(stream).to include("200 200 m\n300 200 l\n250 300 l\nh\nS",
-                              "400 400 80 80 re\nS", "660 600 m", "30 0 0 30 700 700 cm",
+                              "400 400 80 80 re\nS", "660 600 m", "730 700 m", "700 730 c",
                               "1 0 0 1 800 800 Tm\n/F1 12 Tf\n(CGM) Tj")
   end
 
@@ -73,7 +73,7 @@ RSpec.describe Eikogram::Pdf::Projection::Cgm do
     stream = content(fixture(:sample))
     expect(stream).to include("1 0 0 RG\n3 w", "10 10 m\n50 10 l\n50 40 l\nS", "20 50 l\nh\nS",
                               "0 0 1 RG\n2 w\n[] 0 d\n0 1 0 rg\n100 20 60 50 re\nB*",
-                              "110 50 m", "20 0 0 10 150 50 cm", "0 0 0 rg\nBT", "(hi) Tj")
+                              "110 50 m", "170 50 m", "150 60 c", "0 0 0 rg\nBT", "(hi) Tj")
   end
 
   it "reports unsupported elements in order with their source locations" do
@@ -110,9 +110,63 @@ RSpec.describe Eikogram::Pdf::Projection::Cgm do
     expect(pdf.pages[1].decoded_content).to start_with("-2 0 0 -2 140 140 cm\n")
   end
 
-  it "preserves both conjugate radii of a tilted ellipse" do
+  it "strokes a tilted ellipse through both conjugate radii before restoring graphics state" do
     model = drawing(element(4, 17, [50, 40, 65, 50, 45, 60].pack("n*")))
-    expect(content(model)).to include("15 10 -5 20 50 40 cm\n1 0 m")
+    stream = content(model)
+    expect(stream).to include("65 50 m\n")
+    expect(stream.lines.grep(/ c$/).map { |line| line.split.last(3) }).to eq(
+      [%w[45 60 c], %w[35 30 c], %w[55 20 c], %w[65 50 c]]
+    )
+    expect(stream.lines.map { |line| line.split.last }).to end_with(*%w[m c c c c h S Q])
+  end
+
+  it "paints a filled ellipse with its original edge width and no intervening state changes" do
+    stream = content(fixture(:sample))
+    expect(stream).to match(/2 w\n\[\] 0 d\n0 1 0 rg\n170 50 m\n(?:[^\n]+ c\n){4}h\nB\*\nQ\n/)
+  end
+
+  it "converts fractional and millimetre pen widths separately for each picture" do
+    model = Eikogram::Cgm.parse_cleartext(<<~CGM)
+      BEGMF 'widths';
+      BEGPIC 'first'; VDCEXT (210,0) (10,80);
+      LINEWIDTHMODE FRACTIONAL; EDGEWIDTHMODE MILLIMETRE; BEGPICBODY;
+      LINEWIDTH 0.125; LINE 20,30 40,50;
+      EDGEVIS ON; EDGEWIDTH 2.0; RECT 50,20 80,60; ENDPIC;
+      BEGPIC 'second'; VDCEXT (10,0) (90,50);
+      LINEWIDTHMODE MILLIMETRE; EDGEWIDTHMODE FRACTIONAL; BEGPICBODY;
+      LINEWIDTH 1.0; LINE 20,30 40,50;
+      EDGEVIS ON; EDGEWIDTH 0.25; RECT 50,20 80,40; ENDPIC;
+      ENDMF;
+    CGM
+    projection = described_class.new(model, scale: 2)
+    expect(projection.warnings).to be_empty
+    pdf = Eikogram::Pdf.parse(write(projection))
+    widths = pdf.pages.map { |page| page.decoded_content.lines.grep(/ w$/).map(&:to_f) }
+    expect(widths[0]).to match([25, be_within(1e-8).of(72 / 25.4)])
+    expect(widths[1]).to match([be_within(1e-8).of(36 / 25.4), 20])
+  end
+
+  it "scales absolute widths with the page and uses a nominal PDF point for scaled widths" do
+    model = Eikogram::Cgm.parse_cleartext(<<~CGM)
+      BEGMF 'widths'; BEGPIC 'picture'; VDCEXT (0,0) (100,80);
+      LINEWIDTHMODE ABSOLUTE; EDGEWIDTHMODE SCALED; BEGPICBODY;
+      LINEWIDTH 4; LINE 20,30 40,50;
+      EDGEVIS ON; EDGEWIDTH 4.0; RECT 50,20 80,60; ENDPIC; ENDMF;
+    CGM
+    page = Eikogram::Pdf.parse(write(described_class.new(model, scale: 2))).pages.first
+    expect(page.decoded_content.lines.grep(/ w$/)).to eq(["4 w\n", "2 w\n"])
+  end
+
+  it "warns when the requested page scale overrides metric CGM scaling" do
+    model = Eikogram::Cgm.parse_cleartext(<<~CGM)
+      BEGMF 'metric'; BEGPIC 'picture'; SCALEMODE METRIC 0.5;
+      VDCEXT (0,0) (100,80); BEGPICBODY; ENDPIC; ENDMF;
+    CGM
+    projection = described_class.new(model, scale: 2)
+    expect(projection.warnings).to eq(
+      [described_class::UnsupportedElement.new("SCALING MODE", 2, 1, model.elements[2].offset)]
+    )
+    expect(projection.document.pages.first.media_box).to eq([0, 0, 200, 160])
   end
 
   it "uses the current colour table for indexed lines and solid interiors, including redefinitions" do
