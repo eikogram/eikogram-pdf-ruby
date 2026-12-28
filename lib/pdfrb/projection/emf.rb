@@ -51,10 +51,8 @@ module Eikogram
           when Records::SetPolyFillMode then @dc.rule = wire.poly_fill_mode == 2 ? :nonzero : :even_odd
           when Records::MoveToEx then @dc.position = point(wire.origin)
           when Records::Rectangle then rectangle(wire.rcl_box)
-          when Records::Polygon, Records::Polygon16
-            paint(closed: true) { |matrix| canvas.polygon(mapped(points(wire), matrix)) }
-          when Records::Polyline, Records::Polyline16
-            paint { |matrix| canvas.polyline(mapped(points(wire), matrix)) }
+          when Records::Polygon, Records::Polygon16 then polyline(points(wire), closed: true)
+          when Records::Polyline, Records::Polyline16 then polyline(points(wire))
           when Records::PolyBezier, Records::PolyBezier16
             bezier(points(wire))
           when Records::PolyBezierTo, Records::PolyBezierTo16
@@ -84,6 +82,12 @@ module Eikogram
           return points unless matrix
 
           points.map { |x, y| matrix.transform_point(x, y) }
+        end
+
+        def polyline(points, closed: false)
+          return true if points.empty?
+
+          paint(closed: closed) { |matrix| canvas.polyline(mapped(points, matrix), close: closed) }
         end
 
         def rectangle(box)

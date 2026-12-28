@@ -100,6 +100,15 @@ RSpec.describe Pdfrb::Projection::Emf do
       Eikogram::Pdf.parse(pdf(adapter(*wires))).pages.first.decoded_content
     end
 
+    %w[Polygon Polygon16 Polyline Polyline16].each do |kind|
+      it "skips an empty #{kind} without painting or disturbing the next line" do
+        fields = kind.end_with?("16") ? { cpts: 0, apts: [] } : { cptl: 0, aptl: [] }
+        empty = records.const_get(kind).new(**fields)
+        expect(project(empty)).to eq("1 0 0 -1 0 151 cm\n")
+        expect(project(empty, line)).to eq(project(line))
+      end
+    end
+
     it "fills a rectangle with a null pen, strokes a polygon with a null brush and skips invisible figures" do
       rectangle = records::Rectangle.new(rcl_box: { left: 10, top: 20, right: 120, bottom: 75 })
       stream = project(records::SetPolyFillMode.new(poly_fill_mode: 2),
