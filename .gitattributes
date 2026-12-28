@@ -16,3 +16,4 @@ spec/fixtures/**/*.pdf binary
 spec/fixtures/**/*.ttf binary
 spec/fixtures/**/*.otf binary
 spec/fixtures/**/*.icc binary
+spec/fixtures/**/*.cgm binary
