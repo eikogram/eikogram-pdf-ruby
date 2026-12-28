@@ -229,6 +229,24 @@ RSpec.describe Pdfrb::Projection::Emf do
       expect(Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content).to end_with("50 60 l\nS\nQ\n")
     end
 
+    it "selects a PS_INSIDEFRAME pen as a solid stroke with its own colour and width", :aggregate_failures do
+      pen = records::CreatePen.new(i_type: 38, ih_pen: 1, pen_style: 6, width: { x: 4 }, color: { red: 255 })
+      result = adapter(pen, records::SelectObject.new(i_type: 37, ih_object: 1), line)
+      stream = Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content
+      expect(result.warnings).to be_empty
+      expect(stream).to include("1 0 0 RG\n4 w\n", "10 20 m\n30 40 l\n50 60 l\nS\n")
+      expect(stream.lines.grep(/ d$/)).to be_empty
+    end
+
+    it "selects a PS_ALTERNATE pen with one device unit on and one off", :aggregate_failures do
+      pen = records::ExtCreatePen.new(i_type: 95, ih_pen: 1, pen_style: 8, width: 1, color: { blue: 255 })
+      result = adapter(pen, records::SelectObject.new(i_type: 37, ih_object: 1),
+                       records::SetWorldTransform.new(xform: { m11: 2, m22: 3 }), line)
+      stream = Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content
+      expect(result.warnings).to be_empty
+      expect(stream).to include("0 0 1 RG\n1 w\n[1 1] 0 d\n0 J\n", "20 60 m\n60 120 l\n100 180 l\nS\n")
+    end
+
     it "uses a solid stroke for an all-zero user dash array while preserving valid zero entries" do
       pen = { pen_style: 0x10007, width: 3, num_style_entries: 2, color: { blue: 255 } }
       stream = project(records::ExtCreatePen.new(**pen, ih_pen: 1, style_entries: [0, 0]),

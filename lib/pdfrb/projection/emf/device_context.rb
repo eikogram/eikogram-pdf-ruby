@@ -7,6 +7,9 @@ module Eikogram
         # SaveDC copies selections and mapping state. The handle table itself
         # belongs to the metafile and survives RestoreDC.
         class DeviceContext
+          PS_INSIDEFRAME = 6
+          PS_USERSTYLE = 7
+          PS_ALTERNATE = 8
           PS_GEOMETRIC = 0x10000
           Pen = Data.define(:color, :width, :style, :dash, :cosmetic)
           Brush = Data.define(:color)
@@ -55,8 +58,10 @@ module Eikogram
             # specifies the pen type explicitly in its style bits.
             cosmetic = extended ? style.nobits?(PS_GEOMETRIC) : width.zero?
             width = 1 if cosmetic
-            dash = if extended && kind == 7
-                     wire.style_entries.map(&:to_i)
+            dash = case kind
+                   when PS_INSIDEFRAME then []
+                   when PS_USERSTYLE then wire.style_entries.map(&:to_i) if extended
+                   when PS_ALTERNATE then [1, 1] if extended && cosmetic
                    else
                      DASHES[kind]&.map { |n| n * [width, 1].max }
                    end
@@ -76,7 +81,8 @@ module Eikogram
             # A PDF dash pattern must contain a positive length. Each stroke
             # starts with the solid default in its own graphics state.
             canvas.dash = pen.dash if pen.dash.any?(&:positive?)
-            canvas.line_cap = [1, 2, 0].fetch((pen.style >> 8) & 15, 1)
+            # Butt caps keep the one-unit gaps in PS_ALTERNATE open.
+            canvas.line_cap = (pen.style & 15) == PS_ALTERNATE ? 0 : [1, 2, 0].fetch((pen.style >> 8) & 15, 1)
             canvas.line_join = [1, 2, 0].fetch((pen.style >> 12) & 15, 1)
           end
 
