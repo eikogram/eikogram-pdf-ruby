@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "eikogram/emf/text/ansi"
+
 module Eikogram
   module Pdf
     module Projection
@@ -15,7 +17,20 @@ module Eikogram
             style << "Bold" if font.weight >= 700
             style << "Oblique" unless font.italic.zero?
             name = style.empty? ? "Helvetica" : "Helvetica-#{style}"
-            DeviceContext::Font.new(name, size.zero? ? 12 : size)
+            DeviceContext::Font.new(name, size.zero? ? 12 : size, font.char_set.to_i)
+          end
+
+          def decode_text(wire)
+            return "" if wire.n_chars.zero?
+            return wire.text unless wire.is_a?(Records::ExtTextOutA)
+
+            bytes = wire.string_bytes
+            return unless bytes
+
+            result = Eikogram::Emf::Text::Ansi.decode(bytes, @dc.font.charset)
+            # Symbol fonts supply glyph indices. An unknown charset would
+            # silently fall back to Windows-1252 without checking diagnostics.
+            result.string if result.encoding != Encoding::BINARY && result.diagnostics.empty?
           end
 
           def draw_text(wire)
@@ -26,13 +41,18 @@ module Eikogram
             # ETO_GLYPH_INDEX needs the original font's glyph mapping.
             return unsupported if options.anybits?(0x10 | 0x2000)
 
-            text = wire.text
-            return unsupported if text.nil? && wire.n_chars.positive?
-            return unsupported if text && !text.each_codepoint.all? { |cp| Pdf::Font::Encoding::WinAnsiEncoding.encodable?(cp) }
+            # The reader exposes signed logical distances as unsigned DWORDs.
+            dx = wire.dx&.map { |n| n >= 0x80000000 ? n - 0x100000000 : n }
+            text = decode_text(wire)
+            unless text&.each_codepoint&.all? { |cp| Pdf::Font::Encoding::WinAnsiEncoding.encodable?(cp) }
+              # TA_UPDATECP still consumes the explicit advance of a skipped run.
+              @dc.position = [@dc.position.first + dx.sum, @dc.position.last] if dx && @dc.align.odd?
+              return unsupported
+            end
 
             drawing(@dc.transform) do
               text_rectangle(wire.rcl, options) if options.nobits?(0x100) && options.anybits?(6)
-              show_text(text, wire) unless text.to_s.empty?
+              show_text(text, wire.ptl_reference, dx) unless text.empty?
             end
           end
 
@@ -42,16 +62,14 @@ module Eikogram
             canvas.rectangle(*box).clip if options.anybits?(4)
           end
 
-          def show_text(text, wire)
+          def show_text(text, reference, dx)
             resource = document.fonts.add(@dc.font.name)
             size = @dc.font.size
-            # The EMF reader exposes signed logical distances as unsigned DWORDs.
-            dx = wire.dx&.map { |n| n >= 0x80000000 ? n - 0x100000000 : n }
             advance = dx&.sum || document.fonts.measure_text(text, font: resource, size: size)
             metrics = document.fonts.metrics_for(resource) || {}
             ascent = metrics.fetch(:ascent, 800) * size / 1000.0
             descent = metrics.fetch(:descent, -200) * size / 1000.0
-            x, y = text_origin(wire.ptl_reference, advance, ascent, descent)
+            x, y = text_origin(reference, advance, ascent, descent)
             if @dc.opaque
               canvas.fill_color(@dc.background).rectangle(x, y - ascent, advance, ascent - descent).fill
             end

@@ -7,9 +7,14 @@ module Eikogram
         # SaveDC copies selections and mapping state. The handle table itself
         # belongs to the metafile and survives RestoreDC.
         class DeviceContext
-          Pen = Data.define(:color, :width, :style, :dash)
+          PS_GEOMETRIC = 0x10000
+          Pen = Data.define(:color, :width, :style, :dash) do
+            def cosmetic?
+              style.nobits?(PS_GEOMETRIC)
+            end
+          end
           Brush = Data.define(:color)
-          Font = Data.define(:name, :size)
+          Font = Data.define(:name, :size, :charset)
           DASHES = Ractor.make_shareable([[], [3, 1], [1, 1], [3, 1, 1, 1], [3, 1, 1, 1, 1, 1]])
 
           attr_accessor :position, :rule, :clips, :miter_limit, :text_color, :background, :opaque, :align
@@ -18,7 +23,7 @@ module Eikogram
           def initialize
             @pen = Pen.new(0, 1, 0, [])
             @brush = Brush.new(1)
-            @font = Font.new("Helvetica", 12)
+            @font = Font.new("Helvetica", 12, 0)
             @text_color = @align = 0
             @background = 1
             @opaque = true
@@ -36,7 +41,8 @@ module Eikogram
             [1, 0, nil].each_with_index { |color, i| objects[0x80000006 + i] = Pen.new(color, 1, 0, []) }
             fixed = [10, 11, 16]
             [10, 11, 12, 13, 14, 16, 17].each do |i|
-              objects[0x80000000 + i] = Font.new(fixed.include?(i) ? "Courier" : "Helvetica", 12)
+              charset = i == 10 ? 255 : 0 # OEM_FIXED_FONT uses the OEM code page.
+              objects[0x80000000 + i] = Font.new(fixed.include?(i) ? "Courier" : "Helvetica", 12, charset)
             end
             objects
           end
@@ -61,6 +67,7 @@ module Eikogram
             return if extended && !wire.brush_style.zero?
 
             width = (extended ? wire.width : wire.width.x).to_i.abs
+            width = 1 if width.zero? && style.nobits?(PS_GEOMETRIC)
             dash = if extended && kind == 7
                      wire.style_entries.map(&:to_i)
                    else

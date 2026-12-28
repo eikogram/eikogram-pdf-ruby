@@ -144,10 +144,13 @@ module Eikogram
           stroke &&= @dc.pen.color
           return unless path && (fill || stroke)
 
-          drawing(path.transform) do
+          # Cosmetic widths and dashes are in device units. Map only the
+          # geometry so nonuniform scaling and shear cannot distort the pen.
+          transform = stroke && @dc.pen.cosmetic? ? Model::Matrix.identity : path.transform
+          drawing(transform) do
             @dc.apply_pen(canvas) if stroke
             canvas.fill_color(fill) if fill
-            path.draw(canvas, path.transform, close: close)
+            path.draw(canvas, transform, close: close)
             if fill && stroke
               canvas.fill_stroke(rule: @dc.rule)
             elsif fill

@@ -29,30 +29,41 @@ RSpec.describe Pdfrb::Projection::Emf do
   context "with a world-transformed polygon" do
     let(:name) { "test-023" }
 
+    def world_point(x, y)
+      [(x * 0.9605532884597778) - 168.89959716796875, (y * 0.9402791261672974) - 82.50568389892578].join(" ")
+    end
+
     it "maps the offset header bounds and composes the world transform with the page reflection" do
       expect(page.media_box).to eq([8, 8, 238, 143])
-      expect(content).to start_with("1 0 0 -1 0 151 cm\n")
-      expect(content).to include("0.9605532884597778 0 0 0.9402791261672974 -168.89959716796875 -82.50568389892578 cm")
+      expect(content.lines.grep(/ cm$/)).to eq(["1 0 0 -1 0 151 cm\n"])
+      expect(content).to include("#{world_point(311, 125)} m\n#{world_point(292, 109)} l")
     end
 
     it "paints with the selected pen, brush and default alternate rule" do
-      expect(content).to include("0 0 0 RG\n1 w", "1 0.8 0.403921568627451 rg\n311 125 m\n292 109 l", "348 96 l\nh\nB*")
+      expect(content).to include("0 0 0 RG\n1 w", "1 0.8 0.403921568627451 rg\n#{world_point(311, 125)} m",
+                                 "#{world_point(348, 96)} l\nh\nB*")
     end
 
     it "reports unsupported records by type and source offset and keeps drawing" do
       expect(projection.warnings).to include(described_class::UnsupportedRecord.new(type_id: 70, offset: 152))
-      expect(content).to include("311 125 m")
+      expect(content).to include("#{world_point(311, 125)} m")
     end
   end
 
   context "with a polygon and a polyline" do
     let(:name) { "test-027" }
 
+    def viewport_point(x, y)
+      [x * (56.0 / 1464), y * (38.0 / 1005)].join(" ")
+    end
+
     it "scales logical units into the viewport, then changes pens and strokes the open line" do
-      expect(content).to include("0.03825136612021858 0 0 0.03781094527363184 0 0 cm",
-                                 "1429 970 m\n1199 635 l", "1429 970 l\nh\nB",
+      expect(content.lines.grep(/ cm$/)).to eq(["1 0 0 -1 0 38 cm\n"])
+      expect(content).to include("#{viewport_point(1429, 970)} m\n#{viewport_point(1199, 635)} l",
+                                 "#{viewport_point(1429, 970)} l\nh\nB\n",
                                  "0.30980392156862746 0.011764705882352941 0.49411764705882355 RG\n8 w",
-                                 "591 485 m\n573 476 l", "944 696 l\nS")
+                                 "#{viewport_point(591, 485)} m\n#{viewport_point(573, 476)} l",
+                                 "#{viewport_point(944, 696)} l\nS")
     end
   end
 
@@ -61,7 +72,8 @@ RSpec.describe Pdfrb::Projection::Emf do
 
     it "uses the extended pen and fills and strokes the entire figure once" do
       expect(page.media_box).to eq([74, -711, 326, -515])
-      expect(content).to include("1 0 0 -1 0 -1226 cm", "15 w", "1 1 1 rg\n920 -2126 m\n280 -2126 280 -2126 280 -2126 c")
+      expect(content).to include("1 0 0 -1 0 -1226 cm", "0.3333333333333333 0 0 0.3333333333333333 0 0 cm",
+                                 "15 w", "1 1 1 rg\n920 -2126 m\n280 -2126 280 -2126 280 -2126 c")
       expect(content.scan(/ c$/).size).to eq(11)
       expect(content.lines.grep(/^B/)).to eq(["B\n"])
     end
@@ -101,6 +113,55 @@ RSpec.describe Pdfrb::Projection::Emf do
     def positioned_text(dx)
       records::ExtTextOutW.new(i_type: 84, ptl_reference: points.first, n_chars: 3,
                                off_string: 76, off_dx: 84, trailing: "A\0B\0C\0\0\0".b + dx.pack("l<*"))
+    end
+
+    def ansi_text(bytes)
+      records::ExtTextOutA.new(i_type: 83, n_chars: bytes.bytesize, off_string: 76, trailing: bytes.b)
+    end
+
+    it "decodes ANSI with the selected Russian font and warns for Cyrillic outside WinAnsi" do
+      font = Eikogram::Emf::Emr::Binary::LogFont.new(char_set: 204, height: -12)
+      result = adapter(records::CreateFontIndirectW.new(ih_object: 1, body: font.to_binary_s),
+                       records::SaveDc.new, records::SelectObject.new(ih_object: 1),
+                       ansi_text("\xC0"), ansi_text("\x88"), records::RestoreDc.new(saved_dc: -1),
+                       ansi_text("\xC0"))
+      expect(result.warnings).to eq([described_class::UnsupportedRecord.new(type_id: 83, offset: nil)])
+      # Windows-1251 0x88 is the euro (WinAnsi 0x80). Restoring the default
+      # font makes 0xC0 a Latin capital A with grave again.
+      stream = Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content
+      expect(stream.lines.grep(/ Tj$/)).to eq(["(\x80) Tj\n".b, "(\xC0) Tj\n".b])
+    end
+
+    it "advances TA_UPDATECP by all signed distances even when the glyphs cannot be encoded" do
+      skipped = records::ExtTextOutW.new(i_type: 84, n_chars: 2, off_string: 76, off_dx: 80,
+                                         trailing: "АБ".encode("UTF-16LE").b + [17, -3].pack("l<*"))
+      result = adapter(records::SetTextAlign.new(text_align_mode: 25), records::MoveToEx.new(origin: points.first),
+                       skipped, positioned_text([3, 4, 5]), records::LineTo.new(origin: points.last))
+      expect(result.warnings).to eq([described_class::UnsupportedRecord.new(type_id: 84, offset: nil)])
+      stream = Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content
+      expect(stream).to include("1 0 0 -1 24 20 cm", "36 20 m\n50 60 l")
+      expect(stream.lines.grep(/ Tj$/)).to eq(["(A) Tj\n", "(B) Tj\n", "(C) Tj\n"])
+    end
+
+    it "keeps a cosmetic pen one device unit wide under a tenfold world transform" do
+      stream = project(records::CreatePen.new(ih_pen: 1, width: { x: 1 }), records::SelectObject.new(ih_object: 1),
+                       records::SetWorldTransform.new(xform: { m11: 10, m22: 10 }),
+                       records::LineTo.new(origin: { x: 10, y: 7 }))
+      expect(stream.lines.grep(/ cm$/)).to eq(["1 0 0 -1 0 151 cm\n"])
+      expect(stream).to include("1 w\n", "0 0 m\n100 70 l\nS")
+    end
+
+    it "maps cosmetic pen geometry through a nonuniform viewport but scales geometric strokes with it" do
+      line = records::Polyline.new(cptl: 3, aptl: points)
+      stream = project(records::SetMapMode.new(map_mode: 8), records::SetWindowExtEx.new(extent: { cx: 2, cy: 2 }),
+                       records::SetViewportExtEx.new(extent: { cx: 6, cy: 4 }),
+                       records::ExtCreatePen.new(ih_pen: 1, pen_style: 1, width: 1),
+                       records::SelectObject.new(ih_object: 1), line,
+                       records::ExtCreatePen.new(ih_pen: 2, pen_style: 0x10000, width: 1),
+                       records::SelectObject.new(ih_object: 2), line)
+      expect(stream.lines.grep(/ cm$/)).to eq(["1 0 0 -1 0 151 cm\n", "3 0 0 2 0 0 cm\n"])
+      expect(stream).to include("1 w\n[3 1] 0 d", "30 40 m\n90 80 l\n150 120 l\nS\nQ\nq\n3 0 0 2 0 0 cm",
+                                "10 20 m\n30 40 l\n50 60 l\nS")
     end
 
     it "warns about unsupported text outlines without painting an aborted path" do
@@ -178,7 +239,8 @@ RSpec.describe Pdfrb::Projection::Emf do
                        records::BeginPath.new, records::Rectangle.new(rcl_box: box), records::EndPath.new,
                        records::SelectClipPath.new(region_mode: 5),
                        records::SetWorldTransform.new(xform: { m11: 2, m22: 2 }), line)
-      expect(stream).to include("8 8 230 135 re\n10 20 110 55 re\nW*\nn", "10 20 110 55 re\nW*\nn\n2 0 0 2 0 0 cm")
+      expect(stream).to include("8 8 230 135 re\n10 20 110 55 re\nW*\nn", "Q\nq\n10 20 110 55 re\nW*\nn",
+                                "20 40 m\n60 80 l\n100 120 l\nS")
       expect(stream.scan(/^W/).size).to eq(2)
     end
 
@@ -191,7 +253,10 @@ RSpec.describe Pdfrb::Projection::Emf do
                        records::SetWorldTransform.new(xform: shift),
                        records::ModifyWorldTransform.new(xform: scale, modify_mode: 3), line,
                        records::ModifyWorldTransform.new(modify_mode: 1), line)
-      expect(stream.lines.grep(/ cm$/)).to eq(["1 0 0 -1 0 151 cm\n", "2 0 0 3 4 7 cm\n", "2 0 0 3 8 21 cm\n"])
+      expect(stream.lines.grep(/ cm$/)).to eq(["1 0 0 -1 0 151 cm\n"])
+      expect(stream.scan(/^(?:\d+ \d+ [ml]\n)+/)).to eq(["24 67 m\n64 127 l\n104 187 l\n",
+                                                         "28 81 m\n68 141 l\n108 201 l\n",
+                                                         "10 20 m\n30 40 l\n50 60 l\n"])
     end
 
     it "clips ANSI text to its opaque rectangle and uses the selected text color" do
