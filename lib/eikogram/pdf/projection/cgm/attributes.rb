@@ -13,14 +13,16 @@ module Eikogram
           })
           private_constant :Pen, :DASHES
 
-          def initialize(canvas, state, fonts, viewport_width:, scale:)
+          def initialize(canvas, state, fonts, box:, scale:)
             @canvas = canvas
             @state = state
             @fonts = fonts
+            width = (box[2] - box[0]).abs
+            height = (box[3] - box[1]).abs
             # Canvas widths are in VDC units. The PDF device's nominal pen
             # is one point, independent of the page's VDC-to-point scale.
             @width_units = {
-              absolute: 1, scaled: 1.0 / scale, fractional: viewport_width,
+              absolute: 1, scaled: 1.0 / scale, fractional: width,
               millimetre: 72.0 / 25.4 / scale
             }
             @table = { 0 => [:rgb, 1, 1, 1] }
@@ -28,7 +30,7 @@ module Eikogram
             @edge = Pen.new(1, @width_units[:scaled], 1)
             @interior = :hollow
             @fill = @text = 1
-            @height = 12
+            @height = [width, height].max / 100.0
             @font = "Helvetica"
           end
 
@@ -78,7 +80,10 @@ module Eikogram
 
             stroke(@edge) if @edges
             @canvas.fill_color(colour(@fill)) if @interior == :solid
-            @canvas.stroke_color(colour(@fill)) if @interior == :hollow && !@edges
+            if @interior == :hollow && !@edges
+              @canvas.stroke_color(colour(@fill))
+              @canvas.line_width = @width_units[:scaled]
+            end
             yield
             if @interior != :solid
               @canvas.stroke

@@ -52,7 +52,7 @@ module Eikogram
         end
 
         def start_picture(box, scale)
-          @attributes = Attributes.new(canvas, @state, @fonts, viewport_width: (box[2] - box[0]).abs, scale:)
+          @attributes = Attributes.new(canvas, @state, @fonts, box:, scale:)
           @clip = nil
           @clipping = true
         end

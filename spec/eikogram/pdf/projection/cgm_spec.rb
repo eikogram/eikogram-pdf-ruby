@@ -52,7 +52,7 @@ RSpec.describe Eikogram::Pdf::Projection::Cgm do
     PDF
     expect(stream).to include("200 200 m\n300 200 l\n250 300 l\nh\nS",
                               "400 400 80 80 re\nS", "660 600 m", "730 700 m", "700 730 c",
-                              "1 0 0 1 800 800 Tm\n/F1 12 Tf\n(CGM) Tj")
+                              "1 0 0 1 800 800 Tm\n/F1 10 Tf\n(CGM) Tj")
   end
 
   it "resets the line type at the second picture and preserves changes of coordinate precision" do
@@ -123,6 +123,43 @@ RSpec.describe Eikogram::Pdf::Projection::Cgm do
   it "paints a filled ellipse with its original edge width and no intervening state changes" do
     stream = content(fixture(:sample))
     expect(stream).to match(/2 w\n\[\] 0 d\n0 1 0 rg\n170 50 m\n(?:[^\n]+ c\n){4}h\nB\*\nQ\n/)
+  end
+
+  it "uses the same one-point pen for default lines and every hollow area on a scaled page" do
+    model = Eikogram::Cgm.parse_cleartext(<<~CGM)
+      BEGMF 'h'; BEGPIC 'p'; VDCEXT (0,0) (32767,32767); BEGPICBODY;
+      LINE 100,100 20000,20000; RECT 1000,1000 30000,30000;
+      POLYGON 100,100 500,100 300,500; CIRCLE 2000,2000 500;
+      ELLIPSE 2000,2000 2500,2000 2000,3000; ENDPIC; ENDMF;
+    CGM
+    page = Eikogram::Pdf.parse(write(described_class.new(model, scale: 0.02))).pages.first
+    strokes = page.decoded_content.scan(/q\n(.*?)S\nQ\n/m).flatten
+    expect(strokes.size).to eq(5)
+    expect(strokes).to all(include("50 w\n"))
+  end
+
+  it "defaults character height to one percent of a real unit extent before page scaling" do
+    model = Eikogram::Cgm.parse_cleartext(<<~CGM)
+      BEGMF 'r'; VDCTYPE REAL; BEGPIC 'p'; VDCEXT (0,0) (1.0,1.0);
+      BEGPICBODY; TEXT 0.1,0.1 FINAL 'hello'; ENDPIC; ENDMF;
+    CGM
+    page = Eikogram::Pdf.parse(write(described_class.new(model, scale: 500))).pages.first
+    expect(page.media_box).to eq([0, 0, 500, 500])
+    expect(page.decoded_content).to include("/F1 0.01 Tf\n(hello) Tj")
+  end
+
+  it "derives text height from each picture's longer side and resets explicit heights" do
+    model = Eikogram::Cgm.parse_cleartext(<<~CGM)
+      BEGMF 'heights';
+      BEGPIC 'tall'; VDCEXT (10,530) (110,30); BEGPICBODY;
+      TEXT 20,40 FINAL 'tall'; CHARHEIGHT 8; TEXT 20,60 FINAL 'explicit'; ENDPIC;
+      BEGPIC 'wide'; VDCEXT (410,10) (10,60); BEGPICBODY; TEXT 20,40 FINAL 'wide'; ENDPIC;
+      BEGPIC 'default'; BEGPICBODY; TEXT 100,100 FINAL 'default'; ENDPIC; ENDMF;
+    CGM
+    pdf = Eikogram::Pdf.parse(write(described_class.new(model)))
+    expect(pdf.pages.map { |page| page.decoded_content.lines.grep(/ Tf$/) }).to eq(
+      [["/F1 5 Tf\n", "/F1 8 Tf\n"], ["/F1 4 Tf\n"], ["/F1 327.67 Tf\n"]]
+    )
   end
 
   it "converts fractional and millimetre pen widths separately for each picture" do
