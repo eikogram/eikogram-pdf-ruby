@@ -19,6 +19,9 @@ module Eikogram
           end
 
           def draw_text(wire)
+            # A path bracket collects glyph outlines, which Canvas text cannot supply.
+            return unsupported if @building
+
             options = wire.f_options.to_i
             # ETO_GLYPH_INDEX needs the original font's glyph mapping.
             return unsupported if options.anybits?(0x10 | 0x2000)
@@ -42,8 +45,9 @@ module Eikogram
           def show_text(text, wire)
             resource = document.fonts.add(@dc.font.name)
             size = @dc.font.size
-            width = document.fonts.measure_text(text, font: resource, size: size)
-            advance = wire.dx&.sum { |n| n >= 0x80000000 ? n - 0x100000000 : n } || width
+            # The EMF reader exposes signed logical distances as unsigned DWORDs.
+            dx = wire.dx&.map { |n| n >= 0x80000000 ? n - 0x100000000 : n }
+            advance = dx&.sum || document.fonts.measure_text(text, font: resource, size: size)
             metrics = document.fonts.metrics_for(resource) || {}
             ascent = metrics.fetch(:ascent, 800) * size / 1000.0
             descent = metrics.fetch(:descent, -200) * size / 1000.0
@@ -51,10 +55,16 @@ module Eikogram
             if @dc.opaque
               canvas.fill_color(@dc.background).rectangle(x, y - ascent, advance, ascent - descent).fill
             end
-            # Counter the page reflection about the baseline. Fit the run to
-            # the EMR text advance, which may differ from the substitute font.
-            canvas.concat(width.positive? ? advance / width.to_f : 1, 0, 0, -1, x, y)
-            canvas.fill_color(@dc.text_color).text(text, at: [0, 0], font: resource, size: size)
+            # Counter the page reflection without scaling glyphs to the run width.
+            canvas.concat(1, 0, 0, -1, x, y)
+            canvas.fill_color(@dc.text_color)
+            return canvas.text(text, at: [0, 0], font: resource, size: size) unless dx
+
+            offset = 0
+            text.each_char.with_index do |char, i|
+              canvas.text(char, at: [offset, 0], font: resource, size: size)
+              offset += dx[i]
+            end
           end
 
           def text_origin(reference, advance, ascent, descent)

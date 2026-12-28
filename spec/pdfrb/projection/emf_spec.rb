@@ -71,8 +71,11 @@ RSpec.describe Pdfrb::Projection::Emf do
     let(:name) { "text-align" }
 
     it "draws upright aligned text and advances the current position under TA_UPDATECP" do
-      expect(content).to include("64 40 m\n76 40 l\nS", "0 0 -1 167 110 cm", "/F1 20 Tf\n(C-base) Tj",
-                                 "0 0 -1 20 270 cm", "(update) Tj", "0 0 -1 86 270 cm", "(-cp) Tj")
+      expect(content).to include("64 40 m\n76 40 l\nS", "1 0 0 -1 167 110 cm",
+                                 "1 0 0 -1 20 270 cm", "1 0 0 -1 86 270 cm")
+      glyphs = content.scan(%r{1 0 0 1 (\d+) 0 Tm\n/F1 20 Tf\n\((.)\) Tj})
+      expect(glyphs.map(&:last).join).to eq("L-topL-baseL-bottomC-topC-baseC-bottomR-topR-baseR-bottomupdate-cp")
+      expect(glyphs.last(9).map(&:first)).to eq(%w[0 11 22 33 44 55 0 11 22])
       expect(page.resources[:Font]).not_to be_nil
     end
   end
@@ -85,10 +88,51 @@ RSpec.describe Pdfrb::Projection::Emf do
       Eikogram::Emf::Emr::Binary::Records
     end
 
-    def project(*wires)
+    def adapter(*wires)
       wrapped = wires.map { |wire| Eikogram::Emf::Model::Emr::Records::WireAdapter.new(wire: wire) }
       model = Eikogram::Emf::Model::Metafile.new(format: :emf, header: parse("test-023").header, records: wrapped)
-      Eikogram::Pdf.parse(pdf(described_class.new(model))).pages.first.decoded_content
+      described_class.new(model)
+    end
+
+    def project(*wires)
+      Eikogram::Pdf.parse(pdf(adapter(*wires))).pages.first.decoded_content
+    end
+
+    def positioned_text(dx)
+      records::ExtTextOutW.new(i_type: 84, ptl_reference: points.first, n_chars: 3,
+                               off_string: 76, off_dx: 84, trailing: "A\0B\0C\0\0\0".b + dx.pack("l<*"))
+    end
+
+    it "warns about unsupported text outlines without painting an aborted path" do
+      result = adapter(records::BeginPath.new, positioned_text([5, 10, 15]), records::AbortPath.new)
+      expect(result.warnings).to eq([described_class::UnsupportedRecord.new(type_id: 84, offset: nil)])
+      expect(Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content).to eq("1 0 0 -1 0 151 cm\n")
+    end
+
+    it "skips opaque ANSI text in a clip path while retaining its other geometry" do
+      text = records::ExtTextOutA.new(i_type: 83, n_chars: 3, off_string: 76, f_options: 6,
+                                      rcl: box, trailing: "Hi!\0".b)
+      result = adapter(records::BeginPath.new, text, records::Rectangle.new(rcl_box: box),
+                       records::EndPath.new, records::SelectClipPath.new(region_mode: 5),
+                       records::Polyline.new(cptl: 3, aptl: points))
+      expect(result.warnings).to eq([described_class::UnsupportedRecord.new(type_id: 83, offset: nil)])
+      stream = Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content
+      expect(stream).to start_with("1 0 0 -1 0 151 cm\nq\n10 20 110 55 re\nW*\nn\n")
+      expect(stream).not_to include("BT")
+    end
+
+    it "places each glyph at its cumulative Dx even when two runs have the same width" do
+      first = project(positioned_text([4, 13, 3]))
+      second = project(positioned_text([11, 6, 3]))
+      expect(first.lines.grep(/ Tm$/)).to eq(["1 0 0 1 0 0 Tm\n", "1 0 0 1 4 0 Tm\n", "1 0 0 1 17 0 Tm\n"])
+      expect(second.lines.grep(/ Tm$/)).to eq(["1 0 0 1 0 0 Tm\n", "1 0 0 1 11 0 Tm\n", "1 0 0 1 17 0 Tm\n"])
+    end
+
+    it "keeps glyphs at full scale for signed Dx values with zero net advance" do
+      stream = project(records::SetTextAlign.new(text_align_mode: 25), records::MoveToEx.new(origin: points.first),
+                       positioned_text([-7, 7, 0]), records::LineTo.new(origin: points.last))
+      expect(stream).to include("1 0 0 -1 10 20 cm", "1 0 0 1 -7 0 Tm", "10 20 m\n50 60 l")
+      expect(stream.lines.grep(/ Tj$/)).to eq(["(A) Tj\n", "(B) Tj\n", "(C) Tj\n"])
     end
 
     it "intersects a rectangle with a closed path and restores the original clip and selections" do
