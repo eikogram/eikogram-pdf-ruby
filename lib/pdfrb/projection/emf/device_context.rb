@@ -8,7 +8,7 @@ module Eikogram
         # belongs to the metafile and survives RestoreDC.
         class DeviceContext
           PS_GEOMETRIC = 0x10000
-          Pen = Data.define(:color, :width, :style, :dash)
+          Pen = Data.define(:color, :width, :style, :dash, :cosmetic)
           Brush = Data.define(:color)
           DASHES = Ractor.make_shareable([[], [3, 1], [1, 1], [3, 1, 1, 1], [3, 1, 1, 1, 1, 1]])
 
@@ -16,7 +16,7 @@ module Eikogram
           attr_reader :pen, :brush
 
           def initialize
-            @pen = Pen.new(0, 1, 0, [])
+            @pen = Pen.new(0, 1, 0, [], true)
             @brush = Brush.new(1)
             @rule = :even_odd
             @position = @window = @viewport = [0, 0]
@@ -27,7 +27,7 @@ module Eikogram
           def self.stock_objects
             objects = {}
             [1, 0.75, 0.5, 0.25, 0, nil].each_with_index { |color, i| objects[0x80000000 + i] = Brush.new(color) }
-            [1, 0, nil].each_with_index { |color, i| objects[0x80000006 + i] = Pen.new(color, 1, 0, []) }
+            [1, 0, nil].each_with_index { |color, i| objects[0x80000006 + i] = Pen.new(color, 1, 0, [], true) }
             objects
           end
 
@@ -45,19 +45,22 @@ module Eikogram
           def self.pen(wire)
             style = wire.pen_style.to_i
             kind = style & 15
-            return Pen.new(nil, 0, style, []) if kind == 5
+            return Pen.new(nil, 0, style, [], false) if kind == 5
 
             extended = wire.is_a?(Records::ExtCreatePen)
             return if extended && !wire.brush_style.zero?
 
             width = (extended ? wire.width : wire.width.x).to_i.abs
-            width = 1 if width.zero? && style.nobits?(PS_GEOMETRIC)
+            # LOGPEN uses a zero width for a device pen. EXTLOGPEN
+            # specifies the pen type explicitly in its style bits.
+            cosmetic = extended ? style.nobits?(PS_GEOMETRIC) : width.zero?
+            width = 1 if cosmetic
             dash = if extended && kind == 7
                      wire.style_entries.map(&:to_i)
                    else
                      DASHES[kind]&.map { |n| n * [width, 1].max }
                    end
-            Pen.new(rgb(wire.color), width, style, dash) if dash
+            Pen.new(rgb(wire.color), width, style, dash, cosmetic) if dash
           end
 
           def select(object)

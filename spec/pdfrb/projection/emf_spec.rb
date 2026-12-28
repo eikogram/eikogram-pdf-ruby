@@ -139,14 +139,56 @@ RSpec.describe Pdfrb::Projection::Emf do
       expect(stream).to include("0 0 m\n10 20 30 40 50 60 c\nS", "50 60 m\n10 20 30 40 50 60 c\nS")
     end
 
+    it "keeps zero-width CreatePen strokes one device unit wide under a tenfold world transform" do
+      stream = project(records::CreatePen.new(ih_pen: 1, width: { x: 0 }),
+                       records::SelectObject.new(ih_object: 1),
+                       records::SetWorldTransform.new(xform: { m11: 10, m22: 10 }), line)
+      expect(stream.lines.grep(/ cm$/)).to eq(["1 0 0 -1 0 151 cm\n"])
+      expect(stream).to include("1 w\n", "100 200 m\n300 400 l\n500 600 l\nS")
+    end
+
+    it "maps default and stock pen figures into a nonuniform viewport without stretching their strokes" do
+      stream = project(records::SetMapMode.new(map_mode: 8), records::SetWindowExtEx.new(extent: { cx: 2, cy: 2 }),
+                       records::SetViewportExtEx.new(extent: { cx: 6, cy: 4 }), polygon,
+                       records::SelectObject.new(ih_object: 0x80000006), line,
+                       records::SelectObject.new(ih_object: 0x80000007),
+                       records::PolyBezier.new(cptl: 4, aptl: points + [points.first]))
+      expect(stream.lines.grep(/ cm$/)).to eq(["1 0 0 -1 0 151 cm\n"])
+      expect(stream.lines.grep(/ G$/)).to eq(["0 G\n", "1 G\n", "0 G\n"])
+      expect(stream.scan(/^1 w$/).size).to eq(3)
+      expect(stream).to include("30 40 m\n90 80 l\n150 120 l\nh\nB*", "30 40 m\n90 80 l\n150 120 l\nS",
+                                "30 40 m\n90 80 150 120 30 40 c\nS")
+    end
+
+    it "preserves cosmetic dashes on a sheared rectangle and scales a geometric pen with the same transform" do
+      rectangle = records::Rectangle.new(rcl_box: { left: 10, top: 20, right: 30, bottom: 40 })
+      stream = project(records::SetWorldTransform.new(xform: { m11: 2, m21: 1, m22: 3, dx: 4, dy: 7 }),
+                       records::ExtCreatePen.new(ih_pen: 1, pen_style: 1, width: 1),
+                       records::SelectObject.new(ih_object: 1), rectangle,
+                       records::ExtCreatePen.new(ih_pen: 2, pen_style: 0x10001, width: 1),
+                       records::SelectObject.new(ih_object: 2), rectangle)
+      expect(stream.lines.grep(/ cm$/)).to eq(["1 0 0 -1 0 151 cm\n", "2 0 1 3 4 7 cm\n"])
+      expect(stream.scan("1 w\n[3 1] 0 d").size).to eq(2)
+      expect(stream).to include("44 67 m\n84 67 l\n104 127 l\n64 127 l\nh\nB*\nQ\nq\n2 0 1 3 4 7 cm",
+                                "10 20 20 20 re\nB*")
+    end
+
     it "replaces, multiplies and resets world transforms without accumulating PDF matrices" do
       shift = { m11: 1, m22: 1, dx: 4, dy: 7 }
       scale = { m11: 2, m22: 3 }
-      stream = project(records::SetWorldTransform.new(xform: shift),
-                       records::ModifyWorldTransform.new(xform: scale, modify_mode: 2), line,
-                       records::SetWorldTransform.new(xform: shift),
-                       records::ModifyWorldTransform.new(xform: scale, modify_mode: 3), line,
-                       records::ModifyWorldTransform.new(modify_mode: 1), line)
+      sequence = [
+        records::SetWorldTransform.new(xform: shift),
+        records::ModifyWorldTransform.new(xform: scale, modify_mode: 2), line,
+        records::SetWorldTransform.new(xform: shift),
+        records::ModifyWorldTransform.new(xform: scale, modify_mode: 3), line,
+        records::ModifyWorldTransform.new(modify_mode: 1), line
+      ]
+      cosmetic = project(*sequence)
+      expect(cosmetic.lines.grep(/ cm$/)).to eq(["1 0 0 -1 0 151 cm\n"])
+      expect(cosmetic.lines.grep(/ m$/)).to eq(["24 67 m\n", "28 81 m\n", "10 20 m\n"])
+
+      stream = project(records::ExtCreatePen.new(ih_pen: 1, pen_style: 0x10000, width: 1),
+                       records::SelectObject.new(ih_object: 1), *sequence)
       expect(stream.lines.grep(/ cm$/)).to eq(["1 0 0 -1 0 151 cm\n", "2 0 0 3 4 7 cm\n", "2 0 0 3 8 21 cm\n"])
       expect(stream.scan("10 20 m\n30 40 l\n50 60 l\nS\nQ\n").size).to eq(3)
     end

@@ -52,9 +52,9 @@ module Eikogram
           when Records::MoveToEx then @dc.position = point(wire.origin)
           when Records::Rectangle then rectangle(wire.rcl_box)
           when Records::Polygon, Records::Polygon16
-            paint(closed: true) { canvas.polygon(points(wire)) }
+            paint(closed: true) { |matrix| canvas.polygon(mapped(points(wire), matrix)) }
           when Records::Polyline, Records::Polyline16
-            paint { canvas.polyline(points(wire)) }
+            paint { |matrix| canvas.polyline(mapped(points(wire), matrix)) }
           when Records::PolyBezier, Records::PolyBezier16
             bezier(points(wire))
           when Records::PolyBezierTo, Records::PolyBezierTo16
@@ -80,21 +80,47 @@ module Eikogram
           (wire[:aptl] || wire[:apts]).map { |p| point(p) }
         end
 
+        def mapped(points, matrix)
+          return points unless matrix
+
+          points.map { |x, y| matrix.transform_point(x, y) }
+        end
+
         def rectangle(box)
           x = box.left.to_i
           y = box.top.to_i
-          paint(closed: true) { canvas.rectangle(x, y, box.right.to_i - x, box.bottom.to_i - y) }
+          right = box.right.to_i
+          bottom = box.bottom.to_i
+          paint(closed: true) do |matrix|
+            if matrix
+              canvas.polygon(mapped([[x, y], [right, y], [right, bottom], [x, bottom]], matrix))
+            else
+              canvas.rectangle(x, y, right - x, bottom - y)
+            end
+          end
         end
 
         def bezier(points, continuing: false)
-          start = continuing ? @dc.position : points.shift
-          return if points.empty? || points.size % 3 != 0
+          points.unshift(@dc.position) if continuing
+          return if points.size < 4 || points.size % 3 != 1
 
           @dc.position = points.last if continuing
-          paint do
-            canvas.move_to(*start)
-            points.each_slice(3) { |a, b, c| canvas.curve_to(*a, *b, *c) }
+          paint do |matrix|
+            curve = mapped(points, matrix)
+            canvas.move_to(*curve.shift)
+            curve.each_slice(3) { |a, b, c| canvas.curve_to(*a, *b, *c) }
           end
+        end
+
+        # A cosmetic stroke and its dashes are measured in device units.
+        # Map only its vertices, even for shear and nonuniform scaling.
+        def geometry_transform(stroke)
+          matrix = @dc.transform
+          return if matrix.identity?
+          return matrix if stroke && @dc.pen.cosmetic
+
+          canvas.concat(*matrix.to_a)
+          nil
         end
 
         def paint(closed: false)
@@ -105,11 +131,10 @@ module Eikogram
           # PDF concatenates matrices. Scope the current absolute mapping to
           # one figure so a later SetWorldTransform can replace it.
           canvas.save_graphics_state do
-            transform = @dc.transform
-            canvas.concat(*transform.to_a) unless transform.identity?
+            matrix = geometry_transform(stroke)
             @dc.apply_pen(canvas) if stroke
             canvas.fill_color(fill) if fill
-            yield
+            yield matrix
             if fill && stroke
               canvas.fill_stroke(rule: @dc.rule)
             elsif fill
