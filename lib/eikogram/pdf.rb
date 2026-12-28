@@ -57,6 +57,7 @@ module Eikogram
     autoload :Layout, "eikogram/pdf/layout"
     autoload :Composer, "eikogram/pdf/composer"
     autoload :Compare, "eikogram/pdf/compare"
+    autoload :Projection, "eikogram/pdf/projection"
     autoload :TestUtils, "eikogram/pdf/test_utils"
     autoload :CLI, "eikogram/pdf/cli"
 
