@@ -153,6 +153,37 @@ RSpec.describe Pdfrb::Projection::Emf do
         expect(stream).to include("1 w\n", "10 20 m\n100 180 l\nS\n")
       end
 
+      it "keeps a geometric stroke six device units wide with 18/6 dashes across a viewport shift" do
+        pen = records::ExtCreatePen.new(ih_pen: 1, pen_style: 0x10001, width: 3)
+        scale = records::SetWorldTransform.new(xform: { m11: 2, m22: 2 })
+        shift = records::SetViewportOrgEx.new(origin: { x: 8, y: -6 })
+        middle = records::LineTo.new(origin: points[1])
+        stream = project(pen, records::SelectObject.new(ih_object: 1), scale,
+                         *bracket(move, middle, shift, segment), records::StrokePath.new)
+        expect(stream).to include("2 0 0 2 8 -6 cm\n0 0 0 RG\n3 w\n[9 3] 0 d\n")
+        expect(stream).to end_with("6 23 m\n26 43 l\n50 60 l\nS\nQ\n")
+      end
+
+      it "keeps recorded rectangles and curves fixed under a sheared geometric StrokeAndFillPath" do
+        pen = records::ExtCreatePen.new(ih_pen: 1, pen_style: 0x10000, width: 3)
+        rectangle = records::Rectangle.new(rcl_box: { left: 10, top: 20, right: 30, bottom: 40 })
+        curve = records::PolyBezierTo.new(cptl: 3, aptl: points)
+        shear = records::SetWorldTransform.new(xform: { m11: 2, m21: 1, m22: 2 })
+        stream = project(*bracket(rectangle, move, curve, shear, segment), pen,
+                         records::SelectObject.new(ih_object: 1), records::StrokeAndFillPath.new)
+        expect(stream).to include("2 0 1 2 0 0 cm\n0 0 0 RG\n3 w\n", "0 10 m\n10 10 l\n5 20 l\n-5 20 l\nh\n")
+        expect(stream).to end_with("0 10 m\n0 10 5 20 10 30 c\n50 60 l\nh\nB*\nQ\n")
+      end
+
+      it "falls back to device coordinates when the stroke mapping cannot be inverted" do
+        pen = records::CreatePen.new(ih_pen: 1, width: { x: 3 })
+        collapse = records::SetWorldTransform.new(xform: { m11: 2, m22: 0, dy: 7 })
+        stream = project(pen, records::SelectObject.new(ih_object: 1),
+                         *bracket(move, collapse, segment), records::StrokePath.new)
+        expect(stream.lines.grep(/ cm$/)).to eq(["1 0 0 -1 0 151 cm\n"])
+        expect(stream).to end_with("10 20 m\n100 7 l\nS\nQ\n")
+      end
+
       it "discards open and finished paths on AbortPath without affecting later drawing" do
         stream = project(records::BeginPath.new, move, segment, records::AbortPath.new, *bracket(polygon),
                          records::AbortPath.new, records::FillPath.new, line)

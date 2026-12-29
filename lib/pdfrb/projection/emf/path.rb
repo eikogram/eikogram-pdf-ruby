@@ -17,8 +17,15 @@ module Eikogram
             @commands.empty?
           end
 
-          def transform
-            @transform || Model::Matrix.identity
+          # Geometric widths and dashes use the mapping at stroke time.
+          # Cosmetic pens stay in device units, as do paths whose current
+          # mapping is singular and cannot be inverted.
+          def paint_transform(dc, stroke:)
+            return @transform || Model::Matrix.identity unless stroke
+            return Model::Matrix.identity if dc.pen.cosmetic
+
+            matrix = dc.transform
+            determinant(matrix).zero? ? Model::Matrix.identity : matrix
           end
 
           def self.rectangle(rect, matrix)
@@ -62,18 +69,21 @@ module Eikogram
             end
           end
 
-          # A single cm keeps ordinary drawing in source units. For a clip or
-          # a path spanning transforms, map the points into device space.
+          # Express each command in the paint CTM's coordinates so applying
+          # that CTM recovers the device position recorded during construction.
           def draw(canvas, ctm, close: false)
+            inverse = inverse_matrix(ctm) unless ctm.identity? || ctm == @transform
             open = false
             @commands.each do |op, points, matrix|
               canvas.close_path if close && open && FIGURE_STARTS.include?(op)
               open = op != :close && op != :rectangle
+              mapping = matrix == ctm ? nil : matrix
+              mapping = inverse * mapping if inverse && mapping
               if op == :rectangle
-                draw_rectangle(canvas, points, matrix, ctm)
+                draw_rectangle(canvas, points, mapping)
                 next
               end
-              points = points.map { |p| matrix.transform_point(*p) } unless matrix == ctm
+              points = points.map { |p| mapping.transform_point(*p) } if mapping
               case op
               when :move then canvas.move_to(*points.first)
               when :line then canvas.line_to(*points.first)
@@ -86,13 +96,24 @@ module Eikogram
 
           private
 
-          def draw_rectangle(canvas, corners, matrix, ctm)
+          def determinant(matrix)
+            (matrix.a * matrix.d) - (matrix.b * matrix.c)
+          end
+
+          def inverse_matrix(matrix)
+            a, b, c, d, e, f = matrix.to_a
+            det = determinant(matrix)
+            Model::Matrix.new(d / det, -b / det, -c / det, a / det,
+                              ((c * f) - (d * e)) / det, ((b * e) - (a * f)) / det)
+          end
+
+          def draw_rectangle(canvas, corners, mapping)
             (x, y), (right, bottom) = corners
-            if matrix == ctm
-              canvas.rectangle(x, y, right - x, bottom - y)
-            else
+            if mapping
               box = [[x, y], [right, y], [right, bottom], [x, bottom]]
-              canvas.polygon(box.map { |p| matrix.transform_point(*p) })
+              canvas.polygon(box.map { |p| mapping.transform_point(*p) })
+            else
+              canvas.rectangle(x, y, right - x, bottom - y)
             end
           end
 

@@ -155,9 +155,7 @@ module Eikogram
           stroke &&= @dc.pen.color
           return true if path.empty? || !(fill || stroke)
 
-          # Cosmetic widths and dashes are measured in device units. Map
-          # only the vertices, even for shear and nonuniform scaling.
-          transform = stroke && @dc.pen.cosmetic ? Model::Matrix.identity : path.transform
+          transform = path.paint_transform(@dc, stroke: stroke)
           canvas.save_graphics_state do
             canvas.concat(*transform.to_a) unless transform.identity?
             @dc.apply_pen(canvas) if stroke
