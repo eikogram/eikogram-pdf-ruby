@@ -26,6 +26,41 @@ RSpec.describe Eikogram::Pdf::Document::FormXObject do
     expect(xobjects[:Header]).not_to be_nil
   end
 
+  it "copies inherited resources without changing a sibling's XObjects" do
+    page = doc.pages.add
+    sibling = doc.pages.add
+    logo = doc.create_form_xobject(name: "Logo")
+    xobjects = doc.add({ Logo: logo.stream.ref })
+    resources = doc.add({ XObject: xobjects.ref, ColorSpace: { Ink: :DeviceGray } })
+    doc.pages.pages_root[:Resources] = resources.ref
+
+    stamp = doc.create_form_xobject(name: "Stamp")
+    stamp.register_on_page(page)
+
+    expect(page.resources).to eq(ColorSpace: { Ink: :DeviceGray },
+                                 XObject: { Logo: logo.stream.ref, Stamp: stamp.stream.ref })
+    expect(sibling.resources).to eq(resources.ref)
+    expect(xobjects.value).to eq(Logo: logo.stream.ref)
+  end
+
+  it "registers a form and keeps fonts discovered before malformed content" do
+    doc.pages.add
+    output = StringIO.new
+    doc.write(io: output)
+    reopened = Eikogram::Pdf.parse(output.string)
+    page = reopened.pages.first
+    font = reopened.fonts.add("Helvetica")
+    content = "BT /#{font} 12 Tf (Hi) Tj ET\n["
+    reopened.resolve(page.value[:Contents]).stream = content
+
+    stamp = reopened.create_form_xobject(name: "Stamp")
+    stamp.register_on_page(page)
+
+    expect(page.resources[:XObject]).to include(Stamp: stamp.stream.ref)
+    expect(page.resources[:Font]).to include(font)
+    expect(page.decoded_content).to eq(content)
+  end
+
   it "round-trips through write + read" do
     form = doc.create_form_xobject(name: "Template", bbox: [0, 0, 200, 100])
     font = doc.fonts.add("Helvetica")

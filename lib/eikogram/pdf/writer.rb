@@ -129,7 +129,7 @@ module Eikogram
         @io << document.io.read
         dispatch_before_write
         # Emit only the modified objects.
-        document.each_indirect_object do |obj|
+        each_indirect_object do |obj|
           next unless obj.indirect?
 
           @xref_offsets[obj.oid] = @io.pos
@@ -333,28 +333,26 @@ module Eikogram
       def dispatch_before_write
         document.dispatch_message(:before_write)
         compress_content_streams if document.config["writer.compress_streams"]
-        normalize_page_resources
         seed_file_identifier
+      end
+
+      def each_indirect_object
+        document.each_indirect_object do |obj|
+          yield obj.is_a?(Eikogram::Pdf::Model::Type::Page) ? page_for_write(obj) : obj
+        end
       end
 
       # PDF/A (ISO 19005-2, 6.2.2) requires every page whose content
       # references resources to carry an EXPLICIT /Resources entry;
-      # inherited-only resources fail validation. Copy the page-tree
-      # root's resources onto pages that lack their own.
-      def normalize_page_resources
-        root = document.catalog && document.object(document.catalog.value[:Pages])
-        return unless root.is_a?(Eikogram::Pdf::Model::Cos::Dictionary)
+      # inherited-only resources fail validation. Even a page using no
+      # resources needs an empty dictionary (ISO 32000-1, Table 30).
+      # Only materialize it on the output copy so later edits can inherit
+      # newly registered resources from the page tree.
+      def page_for_write(page)
+        resources = document.pages.resources_for_write(page)
+        return page if resources == page.value[:Resources]
 
-        inherited = root.value[:Resources]
-        return if inherited.nil?
-
-        Array(root.value[:Kids]).each do |kid_ref|
-          page = document.resolve(kid_ref)
-          next unless page.is_a?(Eikogram::Pdf::Model::Cos::Dictionary)
-          next if page.value.key?(:Resources)
-
-          page.value[:Resources] = inherited
-        end
+        document.wrap(page.value.merge(Resources: resources), oid: page.oid, gen: page.gen)
       end
 
       # ISO 32000-1 s14.4: the trailer shall carry a /ID file
@@ -366,7 +364,7 @@ module Eikogram
         return if existing[:ID]
 
         fingerprint = +@serializer.serialize(document.catalog.value)
-        each_indirect_object { |obj| fingerprint << obj.oid.to_s << "," }
+        document.each_indirect_object { |obj| fingerprint << obj.oid.to_s << "," }
         digest = ::Digest::MD5.digest(fingerprint)
         existing[:ID] = [digest, digest]
       end
@@ -374,10 +372,6 @@ module Eikogram
       def version
         v = document.version || DEFAULT_VERSION
         detect_version_features(v)
-      end
-
-      def each_indirect_object
-        document.each_indirect_object { |obj| yield obj }
       end
 
       def root_reference

@@ -8,10 +8,14 @@ module Eikogram
       class Pages
         include Enumerable
 
+        RESOURCE_OPERATORS = Ractor.make_shareable({ "Tf" => :Font, "Do" => :XObject, "sh" => :Shading })
+        private_constant :RESOURCE_OPERATORS
+
         attr_reader :document
 
         def initialize(document)
           @document = document
+          @registered_resources = {}
         end
 
         # Add a new page at the end of the page tree.
@@ -147,6 +151,17 @@ module Eikogram
           root.value[:Resources] ||= {}
           root.value[:Resources][category] ||= {}
           root.value[:Resources][category][name] = ref
+          (@registered_resources[category] ||= {})[name] = ref
+        end
+
+        # A reopened page with /Resources <<>> masks the page tree. Only
+        # supply newly registered names used by its content, whether written
+        # through Canvas or directly into /Contents. Leave other pages alone.
+        def resources_for_write(page)
+          resources = page.resources || {}
+          return resources if @registered_resources.empty? || resources != {}
+
+          used_resources(page)
         end
 
         # The page-tree root (Catalog /Pages), seeding an empty tree if
@@ -167,6 +182,24 @@ module Eikogram
         end
 
         private
+
+        def used_resources(page)
+          used = {}
+          content = Content::Parser.parse(page.decoded_content, config: document.config)
+          content.each_invocation do |operator, operands|
+            category = RESOURCE_OPERATORS[operator.name]
+            next unless category
+
+            name = operands.first
+            ref = @registered_resources.dig(category, name)
+            (used[category] ||= {})[name] = ref if ref
+          end
+          used
+        rescue Eikogram::Pdf::ParseError, Eikogram::Pdf::FilterError
+          # Discovery is optional. Keep names already seen and let the
+          # writer pass the original stream through unchanged.
+          used
+        end
 
         def walk(node, ancestors = Set.new, &block)
           added = ancestors.add?(node.object_id)

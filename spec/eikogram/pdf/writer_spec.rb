@@ -16,6 +16,86 @@ RSpec.describe Eikogram::Pdf::Writer do
     expect(binary_marker).to start_with("%\xE2\xE3\xCF\xD3".b)
   end
 
+  it "writes empty page resources without masking fonts added on a later write" do
+    page = doc.pages.add
+    doc.write(io: io)
+    expect(Eikogram::Pdf.parse(io.string).pages.first.value[:Resources]).to eq({})
+
+    font = doc.fonts.add("Helvetica")
+    page.canvas.text("Hi", at: [8, 8], font: font, size: 16)
+    second = StringIO.new
+    doc.write(io: second)
+    expect(Eikogram::Pdf.parse(second.string).pages.first.value[:Resources][:Font]).to include(font)
+  end
+
+  it "resolves a new font only on the edited page after reopening two blank pages" do
+    2.times { doc.pages.add }
+    doc.write(io: io)
+    reopened = Eikogram::Pdf.parse(io.string)
+    canvas = reopened.pages.first.canvas
+    font = reopened.fonts.add("Helvetica")
+    canvas.text("Hi", at: [8, 8], font: font, size: 16)
+
+    second = StringIO.new
+    reopened.write(io: second)
+    result = Eikogram::Pdf.parse(second.string)
+    ref = result.pages.first.resources.dig(:Font, font)
+    expect(result.resolve(ref).value).to include(Type: :Font, Subtype: :Type1, BaseFont: :Helvetica)
+    expect(result.pages[1].resources).to eq({})
+  end
+
+  it "binds only the font used in raw content without changing a graphics-only page" do
+    doc.pages.add
+    doc.pages.add.canvas.rectangle(1, 2, 3, 4).fill
+    doc.write(io: io)
+    reopened = Eikogram::Pdf.parse(io.string)
+    font = reopened.fonts.add("Helvetica")
+    reopened.fonts.add("Courier")
+    stream = reopened.resolve(reopened.pages.first.value[:Contents])
+    stream.stream = "BT /#{font} 12 Tf 8 8 Td (Hi) Tj ET\n"
+
+    second = StringIO.new
+    reopened.write(io: second)
+    result = Eikogram::Pdf.parse(second.string)
+    fonts = result.pages.first.resources.fetch(:Font)
+    expect(fonts.keys).to eq([font])
+    expect(result.resolve(fonts.fetch(font)).value).to include(BaseFont: :Helvetica)
+    expect(result.pages[1].resources).to eq({})
+  end
+
+  context "when discovering resources on a reopened page" do
+    let(:reopened) do
+      doc.pages.add
+      doc.write(io: io)
+      Eikogram::Pdf.parse(io.string)
+    end
+    let(:stream) { reopened.resolve(reopened.pages.first.value[:Contents]) }
+
+    it "passes an unterminated string through unchanged after a font is registered" do
+      reopened.fonts.add("Helvetica")
+      stream.stream = "BT (unterminated \n"
+
+      output = StringIO.new
+      reopened.write(io: output)
+      page = Eikogram::Pdf.parse(output.string).pages.first
+      expect(page.decoded_content).to eq("BT (unterminated \n")
+      expect(page.resources).to eq({})
+    end
+
+    it "preserves the encoded bytes and filter when content cannot be decoded" do
+      reopened.fonts.add("Helvetica")
+      stream.value[:Filter] = :FlateDecode
+      stream.stream = "invalid compressed data"
+
+      output = StringIO.new
+      reopened.write(io: output)
+      result = Eikogram::Pdf.parse(output.string)
+      written = result.resolve(result.pages.first.value[:Contents])
+      expect(written.value[:Filter]).to eq(:FlateDecode)
+      expect(written.stream).to eq("invalid compressed data")
+    end
+  end
+
   it "writes a trailer with %%EOF" do
     described_class.write(doc, io)
     io.rewind
