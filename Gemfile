@@ -12,6 +12,7 @@ gem "rubocop-performance", "~> 1.23"
 gem "rubocop-rake", "~> 0.7"
 gem "rubocop-rspec", "~> 3.5"
 
+gem "chunky_png", "~> 1.4", require: false, group: :test
 gem "eikogram-cgm", require: false
 gem "eikogram-emf", require: false
 gem "eikogram-postscript", require: false

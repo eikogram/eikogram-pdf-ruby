@@ -9,6 +9,14 @@ RuboCop::RakeTask.new
 
 task default: %i[spec rubocop]
 
+namespace :render do
+  desc "Compare MuPDF renders of writer and projection fixtures against reference PNGs"
+  task :check do
+    require_relative "spec/support/render_check"
+    RenderCheck.run
+  end
+end
+
 desc "Cross-check PDF/A output against veraPDF (needs verapdf on PATH)"
 task :verapdf do
   require "eikogram/pdf"
