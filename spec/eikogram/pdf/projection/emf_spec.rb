@@ -129,10 +129,12 @@ RSpec.describe Pdfrb::Projection::Emf do
     end
 
     describe "text" do
-      def wide_text(text)
+      let(:box) { { left: 10, top: 1, right: 15, bottom: 50 } }
+
+      def wide_text(text, **fields)
         bytes = text.encode("UTF-16LE").b
         records::ExtTextOutW.new(i_type: 84, ptl_reference: points.first, n_chars: bytes.bytesize / 2,
-                                 off_string: 76, trailing: bytes)
+                                 off_string: 76, trailing: bytes, **fields)
       end
 
       def ansi_text(bytes)
@@ -167,6 +169,63 @@ RSpec.describe Pdfrb::Projection::Emf do
 
       it "warns once without painting text requested as path outlines" do
         expect_skipped(adapter(*bracket(wide_text("AB")), records::FillPath.new), 84)
+      end
+
+      [[100, -100, 110, 62.384], [-100, 100, 90, 22.384], [-200, -300, 80, 85.152]].each do |cx, cy, x, y|
+        it "keeps GM_COMPATIBLE text upright and left to right in a #{cx} by #{cy} viewport" do
+          result = adapter(records::SetMapMode.new(map_mode: 8),
+                           records::SetWindowExtEx.new(extent: { cx: 100, cy: 100 }),
+                           records::SetViewportExtEx.new(extent: { cx: cx, cy: cy }),
+                           records::SetViewportOrgEx.new(origin: { x: 100, y: 100 }),
+                           wide_text("AB", i_graphics_mode: 1))
+          expect(result.warnings).to be_empty
+          stream = Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content
+          expect(stream).to include("(AB) Tj")
+          matrix = Eikogram::Pdf::Model::Matrix
+          placement = stream.lines.grep(/ (?:cm|Tm)$/).reduce(matrix.identity) do |ctm, op|
+            ctm * matrix.new(*op.split.take(6).map(&:to_f))
+          end
+          expect(placement.to_a.first(4)).to eq([cx.abs / 100, 0, 0, cy.abs / 100])
+          expect(placement.e).to eq(x)
+          expect(placement.f).to be_within(0.001).of(y)
+        end
+      end
+
+      it "fills ETO_OPAQUE with the default white background even without characters" do
+        result = adapter(wide_text("", f_options: 2, rcl: box))
+        expect(result.warnings).to be_empty
+        expect(Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content)
+          .to eq("1 0 0 -1 0 151 cm\nq\n1 g\n10 1 5 49 re\nf\nQ\n")
+      end
+
+      it "fills ETO_OPAQUE before painting the text in its own color" do
+        stream = project(wide_text("AB", f_options: 2, rcl: box))
+        expect(stream).to include("1 g\n10 1 5 49 re\nf\n1 0 0 -1 10 28.616 cm\n0 g\nBT", "(AB) Tj")
+      end
+
+      it "restricts ETO_CLIPPED to the current run" do
+        stream = project(wide_text("ABCDEFGH", f_options: 4, rcl: box), wide_text("next"))
+        expect(stream).to include("q\n10 1 5 49 re\nW\nn\n1 0 0 -1 10 28.616 cm",
+                                  "(ABCDEFGH) Tj\nET\nQ\nq\n1 0 0 -1 10 28.616 cm", "(next) Tj")
+      end
+
+      it "saves and restores the background color and maps a combined ANSI fill and clip" do
+        run = records::ExtTextOutA.new(i_type: 83, n_chars: 2, off_string: 76, trailing: "AB", f_options: 6, rcl: box)
+        result = adapter(records::SaveDc.new, records::SetBkColor.new(color: { red: 255 }),
+                         records::SetWorldTransform.new(xform: { m11: 2, m22: 3 }), run,
+                         records::RestoreDc.new(saved_dc: -1), wide_text("", f_options: 2, rcl: box))
+        expect(result.warnings).to be_empty
+        stream = Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content
+        expect(stream).to include("2 0 0 3 0 0 cm\n1 0 0 rg\n10 1 5 49 re\nf\n10 1 5 49 re\nW\nn\n", "(AB) Tj")
+        expect(stream).to end_with("q\n1 g\n10 1 5 49 re\nf\nQ\n")
+      end
+
+      it "warns without filling the rectangle when the glyphs cannot be projected" do
+        expect_skipped(adapter(wide_text("AЖ", f_options: 2, rcl: box)), 84)
+      end
+
+      it "warns if ETO_NO_RECT omits the rectangle required by ETO_OPAQUE" do
+        expect_skipped(adapter(wide_text("", f_options: 0x102)), 84)
       end
 
       it "decodes ANSI with the selected charset and restores the font, alignment and color" do
@@ -529,7 +588,7 @@ RSpec.describe Pdfrb::Projection::Emf do
 
     supported = %i[Eof SaveDc RestoreDc SetWorldTransform ModifyWorldTransform
                    SetMapMode SetWindowOrgEx SetWindowExtEx SetViewportOrgEx SetViewportExtEx
-                   CreateFontIndirectW SetTextAlign SetTextColor ExtTextOutA ExtTextOutW
+                   CreateFontIndirectW SetTextAlign SetTextColor SetBkColor ExtTextOutA ExtTextOutW
                    SetPolyFillMode CreatePen ExtCreatePen CreateBrushIndirect SelectObject DeleteObject
                    Rectangle Polygon Polygon16 Polyline Polyline16 PolyBezier PolyBezier16
                    MoveToEx PolyBezierTo PolyBezierTo16 BeginPath EndPath CloseFigure AbortPath

@@ -8,6 +8,11 @@ module Eikogram
       class Emf
         # Standard PDF fonts keep output independent of local font discovery.
         module Text
+          GM_COMPATIBLE = 1
+          ETO_OPAQUE = 0x2
+          ETO_CLIPPED = 0x4
+          ETO_NO_RECT = 0x100
+
           private
 
           def font_for(font)
@@ -48,33 +53,47 @@ module Eikogram
           end
 
           def draw_text(wire)
+            options = wire.f_options.to_i
             # Outlines, glyph indices and paired x/y advances need more than horizontal text.
-            return if @building || wire.f_options.anybits?(0x10 | 0x2000)
-            return true if wire.n_chars.zero?
+            return if @building || options.anybits?(0x10 | 0x2000)
+            return if options.anybits?(ETO_NO_RECT) && options.anybits?(ETO_OPAQUE | ETO_CLIPPED)
+            return true if wire.n_chars.zero? && options.nobits?(ETO_OPAQUE)
 
+            transform = @dc.transform
+            # GM_COMPATIBLE maps the anchor but keeps the text axes facing
+            # right and down, including the offsets used for alignment.
+            compatible = wire.i_graphics_mode == GM_COMPATIBLE
+            x_dir = compatible && transform.a.negative? ? -1 : 1
+            y_dir = compatible && transform.d.negative? ? -1 : 1
             # The reader exposes signed logical distances as unsigned DWORDs.
             dx = wire.dx&.map { |n| n >= 0x80000000 ? n - 0x100000000 : n }
-            bytes = win_ansi_text(wire)
+            bytes = wire.n_chars.zero? ? "".b : win_ansi_text(wire)
             unless bytes
-              update_text_position(dx.sum) if dx
+              update_text_position(dx.sum * x_dir) if dx
               return
             end
 
-            resource = document.fonts.add(@dc.font.name)
-            size = @dc.font.size
-            advance = dx&.sum || document.fonts.measure_text(bytes, font: resource, size: size)
-            x, y = text_origin(wire.ptl_reference, advance, resource)
             canvas.save_graphics_state do
-              transform = @dc.transform
               canvas.concat(*transform.to_a) unless transform.identity?
-              # Counter the page reflection so glyphs stay upright.
-              canvas.concat(1, 0, 0, -1, x, y)
-              canvas.fill_color(@dc.text_color)
-              show_text(bytes, resource, size, dx)
+              text_rectangle(wire.rcl, options) if options.anybits?(ETO_OPAQUE | ETO_CLIPPED)
+              show_text(bytes, wire.ptl_reference, dx, x_dir, y_dir) unless bytes.empty?
             end
           end
 
-          def show_text(bytes, resource, size, dx)
+          def text_rectangle(rect, options)
+            box = [rect.left.to_i, rect.top.to_i, rect.right - rect.left, rect.bottom - rect.top]
+            canvas.fill_color(@dc.background).rectangle(*box).fill if options.anybits?(ETO_OPAQUE)
+            canvas.rectangle(*box).clip if options.anybits?(ETO_CLIPPED)
+          end
+
+          def show_text(bytes, reference, dx, x_dir, y_dir)
+            resource = document.fonts.add(@dc.font.name)
+            size = @dc.font.size
+            advance = dx&.sum || document.fonts.measure_text(bytes, font: resource, size: size)
+            x, y = text_origin(reference, advance * x_dir, resource, size * y_dir)
+            # Counter the page reflection as well as any compatible-mode axis flips.
+            canvas.concat(x_dir, 0, 0, -y_dir, x, y)
+            canvas.fill_color(@dc.text_color)
             return canvas.text(bytes, at: [0, 0], font: resource, size: size) unless dx
 
             offset = 0
@@ -84,7 +103,7 @@ module Eikogram
             end
           end
 
-          def text_origin(reference, advance, resource)
+          def text_origin(reference, advance, resource, height)
             align = @dc.align
             x, y = align.odd? ? @dc.position : [reference.x.to_i, reference.y.to_i]
             update_text_position(advance)
@@ -94,8 +113,8 @@ module Eikogram
             end
             metrics = document.fonts.metrics_for(resource) || {}
             case align & 24
-            when 0 then y += metrics.fetch(:ascent, 800) * @dc.font.size / 1000.0
-            when 8 then y += metrics.fetch(:descent, -200) * @dc.font.size / 1000.0
+            when 0 then y += metrics.fetch(:ascent, 800) * height / 1000.0
+            when 8 then y += metrics.fetch(:descent, -200) * height / 1000.0
             end
             [x, y]
           end

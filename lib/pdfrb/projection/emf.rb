@@ -60,6 +60,7 @@ module Eikogram
           when Records::SetPolyFillMode then @dc.rule = wire.poly_fill_mode == 2 ? :nonzero : :even_odd
           when Records::SetTextAlign then @dc.align = wire.text_align_mode.to_i
           when Records::SetTextColor then @dc.text_color = DeviceContext.rgb(wire.color)
+          when Records::SetBkColor then @dc.background = DeviceContext.rgb(wire.color)
           when Records::ExtTextOutA, Records::ExtTextOutW then draw_text(wire)
           else @dc.map(wire) || project_path(wire)
           end

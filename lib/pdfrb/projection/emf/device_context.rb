@@ -16,7 +16,7 @@ module Eikogram
           Font = Data.define(:name, :size, :charset)
           DASHES = Ractor.make_shareable([[], [3, 1], [1, 1], [3, 1, 1, 1], [3, 1, 1, 1, 1, 1]])
 
-          attr_accessor :position, :rule, :align, :text_color
+          attr_accessor :position, :rule, :align, :text_color, :background
           attr_reader :pen, :brush, :clips, :font
 
           def initialize
@@ -24,6 +24,7 @@ module Eikogram
             @brush = Brush.new(1)
             @font = Font.new("Helvetica", 12, 0)
             @text_color = @align = 0
+            @background = 1
             @rule = :even_odd
             @clips = []
             @position = @window = @viewport = [0, 0]
