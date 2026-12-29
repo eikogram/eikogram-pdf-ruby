@@ -9,24 +9,28 @@ module Eikogram
         Projection.require_optional("eikogram-emf")
 
         autoload :DeviceContext, "pdfrb/projection/emf/device_context"
+        autoload :Path, "pdfrb/projection/emf/path"
 
         Records = Eikogram::Emf::Emr::Binary::Records
         UnsupportedRecord = Data.define(:type_id, :offset)
+        RGN_AND = 1
+        RGN_COPY = 5
         attr_reader :warnings
 
         def initialize(model, scale: 1)
-          bounds = model.header.bounds
-          super(bbox: [bounds.left, bounds.top, bounds.right, bounds.bottom], scale: scale)
+          @bounds = model.header.bounds
+          super(bbox: [@bounds.left, @bounds.top, @bounds.right, @bounds.bottom], scale: scale)
           @warnings = []
           @dc = DeviceContext.new
           @saved = []
+          @pdf_saves = 0
           @objects = DeviceContext.stock_objects
           model.records.each do |record|
             next if project(record.wire)
 
             @warnings << UnsupportedRecord.new(record.type_id.to_i, record.offset)
           end
-          restore(1) unless @saved.empty?
+          unwind
           @warnings.freeze
         end
 
@@ -38,6 +42,7 @@ module Eikogram
           when Records::Eof then true
           when Records::SaveDc
             @saved << @dc.dup
+            @pdf_saves += 1
             canvas.save_graphics_state
           when Records::RestoreDc then restore(wire.saved_dc.to_i)
           when Records::CreatePen, Records::ExtCreatePen
@@ -49,15 +54,7 @@ module Eikogram
             handle = wire.ih_object.to_i
             handle.anybits?(0x80000000) || @objects.delete(handle)
           when Records::SetPolyFillMode then @dc.rule = wire.poly_fill_mode == 2 ? :nonzero : :even_odd
-          when Records::MoveToEx then @dc.position = point(wire.origin)
-          when Records::Rectangle then rectangle(wire.rcl_box)
-          when Records::Polygon, Records::Polygon16 then polyline(points(wire), closed: true)
-          when Records::Polyline, Records::Polyline16 then polyline(points(wire))
-          when Records::PolyBezier, Records::PolyBezier16
-            bezier(points(wire))
-          when Records::PolyBezierTo, Records::PolyBezierTo16
-            bezier(points(wire), continuing: true)
-          else @dc.map(wire)
+          else @dc.map(wire) || project_path(wire)
           end
         end
 
@@ -66,79 +63,106 @@ module Eikogram
           return unless index.between?(0, @saved.size - 1)
 
           states = @saved.slice!(index..)
-          states.size.times { canvas.emit_op(Content::Operator::RestoreGraphicsState) }
           @dc = states.first
+          if states.size <= @pdf_saves
+            states.size.times { canvas.emit_op(Content::Operator::RestoreGraphicsState) }
+            @pdf_saves -= states.size
+          else
+            unwind
+            @dc.clips.each { |path, rule| apply_clip(path, rule) }
+          end
+          true
         end
 
-        def point(p)
-          [p.x.to_i, p.y.to_i]
+        # PDF clips can only shrink. RGN_COPY can widen an inherited clip,
+        # so unwind the PDF stack and retain the logical SaveDC snapshots.
+        # RestoreDC replays a snapshot's clips if its q was unwound here.
+        def unwind
+          @pdf_saves.times { canvas.emit_op(Content::Operator::RestoreGraphicsState) }
+          @pdf_saves = 0
+          canvas.emit_op(Content::Operator::RestoreGraphicsState) if @root_clip
+          @root_clip = false
         end
 
-        def points(wire)
-          (wire[:aptl] || wire[:apts]).map { |p| point(p) }
-        end
+        def project_path(wire)
+          case wire
+          when Records::BeginPath
+            @path = nil
+            @building = Path.new
+          when Records::EndPath
+            return unless @building
 
-        def mapped(points, matrix)
-          return points unless matrix
-
-          points.map { |x, y| matrix.transform_point(x, y) }
-        end
-
-        def polyline(points, closed: false)
-          return true if points.empty?
-
-          paint(closed: closed) { |matrix| canvas.polyline(mapped(points, matrix), close: closed) }
-        end
-
-        def rectangle(box)
-          x = box.left.to_i
-          y = box.top.to_i
-          right = box.right.to_i
-          bottom = box.bottom.to_i
-          paint(closed: true) do |matrix|
-            if matrix
-              canvas.polygon(mapped([[x, y], [right, y], [right, bottom], [x, bottom]], matrix))
-            else
-              canvas.rectangle(x, y, right - x, bottom - y)
-            end
+            @path = @building
+            @building = nil
+            true
+          when Records::AbortPath
+            @path = @building = nil
+            true
+          when Records::FillPath, Records::StrokePath, Records::StrokeAndFillPath
+            paint(consume_path, fill: !wire.is_a?(Records::StrokePath), stroke: !wire.is_a?(Records::FillPath))
+          when Records::SelectClipPath then clip(consume_path, wire.region_mode.to_i, @dc.rule)
+          when Records::IntersectClipRect
+            clip(Path.rectangle(wire.rcl_clip, @dc.transform), RGN_AND, :nonzero)
+          when Records::ExcludeClipRect
+            outside = Path.rectangle(@bounds, Model::Matrix.identity)
+            clip(outside.rectangle(wire.rcl_clip, @dc.transform), RGN_AND, :even_odd)
+          else geometry(wire)
           end
         end
 
-        def bezier(points, continuing: false)
-          points.unshift(@dc.position) if continuing
-          return if points.size < 4 || points.size % 3 != 1
+        def consume_path
+          path = @path
+          @path = nil
+          path
+        end
 
-          @dc.position = points.last if continuing
-          paint do |matrix|
-            curve = mapped(points, matrix)
-            canvas.move_to(*curve.shift)
-            curve.each_slice(3) { |a, b, c| canvas.curve_to(*a, *b, *c) }
+        def geometry(wire)
+          return @building.append(wire, @dc) if @building
+
+          path = Path.new
+          mode = path.shape(wire, @dc)
+          return unless mode
+          return true if mode == :move
+
+          paint(path, fill: mode == :closed, stroke: true)
+        end
+
+        def clip(path, mode, rule)
+          return unless path && [RGN_AND, RGN_COPY].include?(mode)
+
+          if mode == RGN_COPY && !@dc.clips.empty?
+            unwind
+            @dc.clips.clear
           end
+          @dc.clips << [path, rule]
+          apply_clip(path, rule)
         end
 
-        # A cosmetic stroke and its dashes are measured in device units.
-        # Map only its vertices, even for shear and nonuniform scaling.
-        def geometry_transform(stroke)
-          matrix = @dc.transform
-          return if matrix.identity?
-          return matrix if stroke && @dc.pen.cosmetic
-
-          canvas.concat(*matrix.to_a)
-          nil
+        def apply_clip(path, rule)
+          if @pdf_saves.zero? && !@root_clip
+            canvas.save_graphics_state
+            @root_clip = true
+          end
+          path.draw(canvas, Model::Matrix.identity)
+          rule == :even_odd ? canvas.clip_even_odd : canvas.clip
         end
 
-        def paint(closed: false)
-          fill = closed && @dc.brush.color
-          stroke = @dc.pen.color
-          return true unless fill || stroke
+        def paint(path, fill:, stroke:)
+          return unless path
 
-          # PDF concatenates matrices. Scope the current absolute mapping to
-          # one figure so a later SetWorldTransform can replace it.
+          close = fill && stroke
+          fill &&= @dc.brush.color
+          stroke &&= @dc.pen.color
+          return true if path.empty? || !(fill || stroke)
+
+          # Cosmetic widths and dashes are measured in device units. Map
+          # only the vertices, even for shear and nonuniform scaling.
+          transform = stroke && @dc.pen.cosmetic ? Model::Matrix.identity : path.transform
           canvas.save_graphics_state do
-            matrix = geometry_transform(stroke)
+            canvas.concat(*transform.to_a) unless transform.identity?
             @dc.apply_pen(canvas) if stroke
             canvas.fill_color(fill) if fill
-            yield matrix
+            path.draw(canvas, transform, close: close)
             if fill && stroke
               canvas.fill_stroke(rule: @dc.rule)
             elsif fill

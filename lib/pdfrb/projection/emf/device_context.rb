@@ -16,12 +16,13 @@ module Eikogram
           DASHES = Ractor.make_shareable([[], [3, 1], [1, 1], [3, 1, 1, 1], [3, 1, 1, 1, 1, 1]])
 
           attr_accessor :position, :rule
-          attr_reader :pen, :brush
+          attr_reader :pen, :brush, :clips
 
           def initialize
             @pen = Pen.new(0, 1, 0, [], true)
             @brush = Brush.new(1)
             @rule = :even_odd
+            @clips = []
             @position = @window = @viewport = [0, 0]
             @window_size = @viewport_size = [1, 1]
             @world = Model::Matrix.identity
@@ -125,6 +126,13 @@ module Eikogram
           end
 
           private
+
+          # A saved DC can share completed paths, but intersections and
+          # replacements must only change the current list.
+          def initialize_copy(other)
+            super
+            @clips = other.clips.dup
+          end
 
           def modify(xform, mode)
             matrix = Model::Matrix.new(xform.m11, xform.m12, xform.m21, xform.m22, xform.dx, xform.dy)

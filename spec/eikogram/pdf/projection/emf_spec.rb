@@ -64,18 +64,17 @@ RSpec.describe Pdfrb::Projection::Emf do
     context "with a bracketed Bézier path" do
       let(:name) { "test-152" }
 
-      it "strokes the Bézier segments directly with the extended pen" do
+      it "closes, fills and strokes all eleven Bézier segments once with the extended pen" do
         expect(page.media_box).to eq([74, -711, 326, -515])
         expect(content).to include("1 0 0 -1 0 -1226 cm", "0.3333333333333333 0 0 0.3333333333333333 0 0 cm",
-                                   "15 w", "920 -2126 m\n280 -2126 280 -2126 280 -2126 c")
+                                   "15 w", "1 1 1 rg\n920 -2126 m\n280 -2126 280 -2126 280 -2126 c")
         expect(content.scan(/ c$/).size).to eq(11)
-        expect(content).to end_with("920 -2126 c\nS\nQ\n")
+        expect(content).to end_with("920 -2126 c\nh\nB\nQ\n")
+        expect(content.lines.grep(/^[BSf]/)).to eq(["B\n"])
       end
 
-      it "warns for the background mode, path brackets, closure and deferred paint in source order" do
-        expected = [[18, 128], [59, 316], [61, 500], [60, 508], [63, 516]]
-        warnings = expected.map { |type, offset| described_class::UnsupportedRecord.new(type, offset) }
-        expect(projection.warnings).to eq(warnings)
+      it "warns only for the background mode" do
+        expect(projection.warnings).to eq([described_class::UnsupportedRecord.new(18, 128)])
       end
     end
   end
@@ -98,6 +97,136 @@ RSpec.describe Pdfrb::Projection::Emf do
 
     def project(*wires)
       Eikogram::Pdf.parse(pdf(adapter(*wires))).pages.first.decoded_content
+    end
+
+    def bracket(*wires)
+      [records::BeginPath.new, *wires, records::EndPath.new]
+    end
+
+    describe "path brackets" do
+      def move
+        records::MoveToEx.new(origin: points.first)
+      end
+
+      def segment
+        records::LineTo.new(origin: points.last)
+      end
+
+      it "defers filling until FillPath and uses the brush and rule selected then" do
+        stream = project(*bracket(polygon), line, records::SelectObject.new(ih_object: 0x80000004),
+                         records::SetPolyFillMode.new(poly_fill_mode: 2), records::FillPath.new)
+        expect(stream).to end_with("50 60 l\nS\nQ\nq\n0 g\n10 20 m\n30 40 l\n50 60 l\nh\nf\nQ\n")
+      end
+
+      it "strokes connected segments once, closing only the explicit CloseFigure" do
+        curve = records::PolyBezierTo16.new(cpts: 3, apts: points)
+        stream = project(*bracket(move, segment, curve, records::CloseFigure.new, line), records::StrokePath.new)
+        expect(stream).to end_with("10 20 m\n50 60 l\n10 20 30 40 50 60 c\nh\n10 20 m\n30 40 l\n50 60 l\nS\nQ\n")
+      end
+
+      it "keeps mixed PolyDraw16 segments and multiple polygons in one bracket" do
+        draw = records::PolyDraw16.new(cpts: 5, apts: points + points.take(2), ab_types: [6, 2, 4, 4, 5])
+        polygons = records::PolyPolygon16.new(n_polys: 2, a_poly_counts: [3, 3], c_pts_total: 6,
+                                              apts: points + points.reverse)
+        stream = project(*bracket(draw, polygons), records::StrokePath.new)
+        expect(stream).to end_with("10 20 m\n30 40 l\n50 60 10 20 30 40 c\nh\n" \
+                                   "10 20 m\n30 40 l\n50 60 l\nh\n50 60 m\n30 40 l\n10 20 l\nh\nS\nQ\n")
+      end
+
+      it "warns for an incomplete PolyDraw curve without retaining earlier segments or moving the pen" do
+        invalid = records::PolyDraw.new(i_type: 56, cptl: 3, aptl: points, ab_types: [6, 2, 4])
+        result = adapter(*bracket(invalid, segment), records::StrokePath.new)
+        expect(result.warnings).to eq([described_class::UnsupportedRecord.new(56, nil)])
+        expect(result.document.pages.first.decoded_content).to end_with("0 0 m\n50 60 l\nS\nQ\n")
+      end
+
+      it "closes each open subpath before a single StrokeAndFillPath" do
+        stream = project(*bracket(move, segment, line), records::StrokeAndFillPath.new)
+        expect(stream).to end_with("10 20 m\n50 60 l\nh\n10 20 m\n30 40 l\n50 60 l\nh\nB*\nQ\n")
+      end
+
+      it "maps each segment when recorded and keeps cosmetic widths in device units" do
+        scale = records::SetWorldTransform.new(xform: { m11: 2, m22: 3 })
+        stream = project(*bracket(move, scale, segment), records::ModifyWorldTransform.new(modify_mode: 1),
+                         records::StrokePath.new)
+        expect(stream.lines.grep(/ cm$/)).to eq(["1 0 0 -1 0 151 cm\n"])
+        expect(stream).to include("1 w\n", "10 20 m\n100 180 l\nS\n")
+      end
+
+      it "discards open and finished paths on AbortPath without affecting later drawing" do
+        stream = project(records::BeginPath.new, move, segment, records::AbortPath.new, *bracket(polygon),
+                         records::AbortPath.new, records::FillPath.new, line)
+        expect(stream).to eq(project(line))
+      end
+
+      it "does not paint unfinished, unconsumed or empty paths" do
+        expect(project(records::BeginPath.new, polygon, records::StrokePath.new)).to eq(project)
+        expect(project(*bracket(polygon))).to eq(project)
+        expect(project(*bracket, records::FillPath.new)).to eq(project)
+      end
+
+      it "consumes a path even when a null pen suppresses the stroke" do
+        stream = project(*bracket(line), records::SelectObject.new(ih_object: 0x80000008),
+                         records::StrokePath.new, records::FillPath.new)
+        expect(stream).to eq(project)
+      end
+    end
+
+    describe "clipping" do
+      let(:box) { { left: 10, top: 20, right: 120, bottom: 75 } }
+
+      def intersect
+        records::IntersectClipRect.new(rcl_clip: box)
+      end
+
+      def save
+        records::SaveDc.new
+      end
+
+      def restore
+        records::RestoreDc.new(saved_dc: -1)
+      end
+
+      def select_clip(mode)
+        move = records::MoveToEx.new(origin: points.first)
+        edges = records::PolylineTo.new(cptl: 2, aptl: [{ x: 50, y: 20 }, points.last])
+        [*bracket(move, edges, records::CloseFigure.new), records::SelectClipPath.new(i_type: 67, region_mode: mode)]
+      end
+
+      it "nests path and rectangle intersections within the matching saves and restores" do
+        sequence = [save, intersect, save, records::SetPolyFillMode.new(poly_fill_mode: 2),
+                    *select_clip(1), line, restore, line, restore, line]
+        result = adapter(*sequence)
+        bytes = pdf(result)
+        expect(result.warnings).to be_empty
+        expect(Eikogram::Pdf::Lens.validate(bytes).valid).to be(true)
+        expect(pdf(adapter(*sequence))).to eq(bytes)
+        stream = Eikogram::Pdf.parse(bytes).pages.first.decoded_content
+        expect(stream).to include("q\n10 20 110 55 re\nW\nn\nq\n10 20 m\n50 20 l\n50 60 l\nh\nW\nn\n")
+        expect(stream.scan(/^[qQSWn]$/)).to eq(%w[q W n q W n q S Q Q q S Q Q q S Q])
+      end
+
+      it "excludes the transformed rectangle from the offset page and pops both clips on a relative restore" do
+        scale = records::SetWorldTransform.new(xform: { m11: 2, m22: 3 })
+        exclude = records::ExcludeClipRect.new(rcl_clip: box)
+        stream = project(save, intersect, save, scale, exclude, records::RestoreDc.new(saved_dc: -2), line)
+        expect(stream).to include("q\n10 20 110 55 re\nW\nn\nq\n8 8 230 135 re\n" \
+                                  "20 60 m\n240 60 l\n240 225 l\n20 225 l\nh\nW*\nn\nQ\nQ\nq\n")
+        expect(stream).to end_with("10 20 m\n30 40 l\n50 60 l\nS\nQ\n")
+      end
+
+      it "replaces an inherited clip with RGN_COPY and recovers it on RestoreDC" do
+        stream = project(intersect, save, *select_clip(5), line, restore, line)
+        expect(stream).to include("10 20 110 55 re\nW\nn\nq\nQ\nQ\nq\n10 20 m\n50 20 l\n50 60 l\nh\nW*\nn\n",
+                                  "S\nQ\nQ\nq\n10 20 110 55 re\nW\nn\nq\n")
+        expect(stream).to end_with("S\nQ\nQ\n")
+      end
+
+      it "warns once for an unsupported clip mode, leaving the existing clip in effect" do
+        result = adapter(save, intersect, *select_clip(2), line, restore)
+        expect(result.warnings).to eq([described_class::UnsupportedRecord.new(67, nil)])
+        expect(pdf(result)).to eq(pdf(adapter(save, intersect, line, restore)))
+      end
     end
 
     %w[Polygon Polygon16 Polyline Polyline16].each do |kind|
@@ -262,7 +391,8 @@ RSpec.describe Pdfrb::Projection::Emf do
                    SetMapMode SetWindowOrgEx SetWindowExtEx SetViewportOrgEx SetViewportExtEx
                    SetPolyFillMode CreatePen ExtCreatePen CreateBrushIndirect SelectObject DeleteObject
                    Rectangle Polygon Polygon16 Polyline Polyline16 PolyBezier PolyBezier16
-                   MoveToEx PolyBezierTo PolyBezierTo16]
+                   MoveToEx PolyBezierTo PolyBezierTo16 BeginPath EndPath CloseFigure AbortPath
+                   FillPath StrokePath StrokeAndFillPath SelectClipPath IntersectClipRect ExcludeClipRect]
     Eikogram::Emf::Emr::Binary::Records::TYPE_TO_NAME.merge(999 => :Raw).each do |id, kind|
       next if supported.include?(kind)
 
