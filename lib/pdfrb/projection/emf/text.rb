@@ -11,7 +11,9 @@ module Eikogram
           GM_COMPATIBLE = 1
           ETO_OPAQUE = 0x2
           ETO_CLIPPED = 0x4
+          ETO_GLYPH_INDEX = 0x10
           ETO_NO_RECT = 0x100
+          ETO_PDY = 0x2000
 
           private
 
@@ -32,33 +34,45 @@ module Eikogram
             style.empty? ? "Helvetica" : "Helvetica-#{style}".freeze
           end
 
-          def decode_text(wire)
-            return unless @dc.font.name
-            return wire.text if wire.is_a?(Records::ExtTextOutW)
-
+          def decode_ansi(wire, dx)
             bytes = wire.string_bytes
             return unless bytes
 
             result = Eikogram::Emf::Text::Ansi.decode(bytes, @dc.font.charset)
-            result.string if result.diagnostics.empty?
+            return unless result.diagnostics.empty?
+            return [result.string, dx] unless dx && dx.size != result.string.length
+
+            # ExtTextOutA supplies one distance per source byte. Combine
+            # every byte of a multibyte character into one glyph advance.
+            offset = 0
+            advances = bytes.force_encoding(result.encoding).each_char.map do |char|
+              advance = dx.slice(offset, char.bytesize).sum
+              offset += char.bytesize
+              advance
+            end
+            [result.string, advances]
           end
 
           # Font widths and PDF string operands both use WinAnsi byte indices.
-          def win_ansi_text(wire)
-            text = decode_text(wire)
+          def win_ansi_run(wire, dx, options)
+            return if @building || options.anybits?(ETO_GLYPH_INDEX | ETO_PDY)
+            return if options.anybits?(ETO_NO_RECT) && options.anybits?(ETO_OPAQUE | ETO_CLIPPED)
+            return ["".b, nil] if wire.n_chars.zero?
+            return unless @dc.font.name
+
+            if wire.is_a?(Records::ExtTextOutW)
+              text = wire.text
+            else
+              text, dx = decode_ansi(wire, dx)
+            end
             return unless text
             return unless text.each_codepoint.all? { |cp| Font::Encoding::WinAnsiEncoding.encodable?(cp) }
 
-            Font::Encoding::WinAnsiEncoding.encode(text)
+            [Font::Encoding::WinAnsiEncoding.encode(text), dx]
           end
 
           def draw_text(wire)
             options = wire.f_options.to_i
-            # Outlines, glyph indices and paired x/y advances need more than horizontal text.
-            return if @building || options.anybits?(0x10 | 0x2000)
-            return if options.anybits?(ETO_NO_RECT) && options.anybits?(ETO_OPAQUE | ETO_CLIPPED)
-            return true if wire.n_chars.zero? && options.nobits?(ETO_OPAQUE)
-
             transform = @dc.transform
             # GM_COMPATIBLE maps the anchor but keeps the text axes facing
             # right and down, including the offsets used for alignment.
@@ -67,17 +81,29 @@ module Eikogram
             y_dir = compatible && transform.d.negative? ? -1 : 1
             # The reader exposes signed logical distances as unsigned DWORDs.
             dx = wire.dx&.map { |n| n >= 0x80000000 ? n - 0x100000000 : n }
-            bytes = wire.n_chars.zero? ? "".b : win_ansi_text(wire)
+            bytes, advances = win_ansi_run(wire, dx, options)
             unless bytes
-              update_text_position(dx.sum * x_dir) if dx
+              advance_skipped_run(dx, options, x_dir, y_dir) if dx && @dc.align.odd?
               return
             end
+            return true if bytes.empty? && options.nobits?(ETO_OPAQUE)
 
             canvas.save_graphics_state do
               canvas.concat(*transform.to_a) unless transform.identity?
               text_rectangle(wire.rcl, options) if options.anybits?(ETO_OPAQUE | ETO_CLIPPED)
-              show_text(bytes, wire.ptl_reference, dx, x_dir, y_dir) unless bytes.empty?
+              show_text(bytes, wire.ptl_reference, advances, x_dir, y_dir) unless bytes.empty?
             end
+          end
+
+          def advance_skipped_run(dx, options, x_dir, y_dir)
+            return update_text_position(dx.sum * x_dir) if options.nobits?(ETO_PDY)
+
+            horizontal = vertical = 0
+            dx.each_slice(2) do |x, y|
+              horizontal += x
+              vertical += y
+            end
+            update_text_position(horizontal * x_dir, vertical * y_dir)
           end
 
           def text_rectangle(rect, options)
@@ -121,13 +147,13 @@ module Eikogram
 
           # TA_UPDATECP moves to the opposite edge of the run. Centered
           # text leaves the anchor unchanged, as does the vertical alignment.
-          def update_text_position(advance)
+          def update_text_position(advance, vertical = 0)
             return unless @dc.align.odd?
 
             x, y = @dc.position
             case @dc.align & 6
-            when 0 then @dc.position = [x + advance, y]
-            when 2 then @dc.position = [x - advance, y]
+            when 0 then @dc.position = [x + advance, y + vertical]
+            when 2 then @dc.position = [x - advance, y - vertical]
             end
           end
         end

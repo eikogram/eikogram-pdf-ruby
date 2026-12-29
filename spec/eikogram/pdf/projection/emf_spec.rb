@@ -137,9 +137,15 @@ RSpec.describe Pdfrb::Projection::Emf do
                                  off_string: 76, trailing: bytes, **fields)
       end
 
-      def ansi_text(bytes)
+      def ansi_text(bytes, dx: nil, options: 0)
+        trailing = bytes.b
+        if dx
+          trailing << ("\0" * (-bytes.bytesize % 4))
+          offset = 76 + trailing.bytesize
+          trailing << dx.pack("l<*")
+        end
         records::ExtTextOutA.new(i_type: 83, ptl_reference: points.first, n_chars: bytes.bytesize,
-                                 off_string: 76, trailing: bytes.b)
+                                 off_string: 76, off_dx: offset || 0, f_options: options, trailing: trailing)
       end
 
       def select_font(**attributes)
@@ -169,6 +175,44 @@ RSpec.describe Pdfrb::Projection::Emf do
 
       it "warns once without painting text requested as path outlines" do
         expect_skipped(adapter(*bracket(wide_text("AB")), records::FillPath.new), 84)
+      end
+
+      [[134, "5\xA1\xC034", "5±34"], [128, "A\x81\x7EBC", "A×BC"]].each do |charset, input, text|
+        it "combines byte advances for a two-byte character in charset #{charset}" do
+          run = ansi_text(input, dx: [10, 20, 0, 10, 10])
+          result = adapter(*select_font(char_set: charset), run)
+          expect(result.warnings).to be_empty
+          stream = Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content
+          expect(stream.scan(/^1 0 0 1 (\d+) 0 Tm$/).flatten).to eq(%w[0 10 30 40])
+          expect(stream.scan(/^\((.)\) Tj$/).join).to eq(text.encode("Windows-1252").b)
+        end
+      end
+
+      it "sums signed distances from both bytes of each multibyte character" do
+        run = ansi_text("\xA1\xC0\xA1\xC0X", dx: [13, -3, 4, 12, 6])
+        stream = project(*select_font(char_set: 134), run)
+        expect(stream.scan(/^1 0 0 1 (-?\d+) 0 Tm$/).flatten).to eq(%w[0 10 26])
+      end
+
+      def expect_position_after_skip(*skipped, x:, y:)
+        result = adapter(records::MoveToEx.new(origin: { x: 100, y: 100 }), records::SetTextAlign.new(text_align_mode: 1),
+                         *skipped, ansi_text("C", dx: [15]))
+        expect(result.warnings).to eq([described_class::UnsupportedRecord.new(83, nil)])
+        stream = Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content
+        expect(stream.lines.grep(/ Tj$/)).to eq(["(C) Tj\n"])
+        expect(stream).to include("1 0 0 -1 #{x} #{y + 8.616} cm\n")
+      end
+
+      it "advances TA_UPDATECP past skipped path outlines" do
+        expect_position_after_skip(*bracket(ansi_text("AB", dx: [15, 15])), x: 130, y: 100)
+      end
+
+      it "advances TA_UPDATECP past skipped glyph indices" do
+        expect_position_after_skip(ansi_text("AB", dx: [15, 15], options: 0x10), x: 130, y: 100)
+      end
+
+      it "advances TA_UPDATECP by the signed x and y pairs of a skipped ETO_PDY run" do
+        expect_position_after_skip(ansi_text("AB", dx: [35, -7, -5, 2], options: 0x2000), x: 130, y: 95)
       end
 
       [[100, -100, 110, 62.384], [-100, 100, 90, 22.384], [-200, -300, 80, 85.152]].each do |cx, cy, x, y|
