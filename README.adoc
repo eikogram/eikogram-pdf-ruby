@@ -62,6 +62,15 @@ conformance validation, linearization, encryption, CLI) lives in
 link:docs/USAGE.md[docs/USAGE.md] — every snippet there is executed
 by the test suite.
 
+== Running the tests
+
+`bundle exec rake` uses `qpdf` and MuPDF's `mutool` to check generated PDFs
+and compare rendered pixels. Install them with `apt install qpdf mupdf-tools`
+on Ubuntu, `brew install qpdf mupdf` on macOS or `choco install qpdf mupdf`
+on Windows. For binaries outside `PATH`, set `QPDF_BIN` and `MUTOOL_BIN`.
+Local runs also look in `tmp/scratch/bin/` if a tool is missing from
+`PATH`. CI and explicit binary paths never use this fallback.
+
 == Architecture
 
 [cols="1,4", options="header"]

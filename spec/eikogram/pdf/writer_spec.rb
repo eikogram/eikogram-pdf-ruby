@@ -16,6 +16,18 @@ RSpec.describe Eikogram::Pdf::Writer do
     expect(binary_marker).to start_with("%\xE2\xE3\xCF\xD3".b)
   end
 
+  it "writes empty page resources without masking fonts added on a later write" do
+    page = doc.pages.add
+    doc.write(io: io)
+    expect(Eikogram::Pdf.parse(io.string).pages.first.value[:Resources]).to eq({})
+
+    font = doc.fonts.add("Helvetica")
+    page.canvas.text("Hi", at: [8, 8], font: font, size: 16)
+    second = StringIO.new
+    doc.write(io: second)
+    expect(Eikogram::Pdf.parse(second.string).pages.first.value[:Resources][:Font]).to include(font)
+  end
+
   it "writes a trailer with %%EOF" do
     described_class.write(doc, io)
     io.rewind

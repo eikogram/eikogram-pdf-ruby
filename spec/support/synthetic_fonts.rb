@@ -88,4 +88,25 @@ module SyntheticFonts
       "\x00\x01\x00\x00".b, [["name", name_table]]
     )
   end
+
+  # A visible H, an empty .notdef and a spare glyph for the subsetter to drop.
+  # The unhinted outline has one clockwise contour of 12 on-curve points.
+  def outlined_ttf_bytes
+    glyph = [1, 100, 0, 600, 700, 11, 0].pack("n7")
+    glyph << ("\x01" * 12)
+    glyph << [100, 0, 100, 0, 300, 0, 100, 0, -100, 0, -300, 0].pack("s>*")
+    glyph << [0, 700, 0, -300, 0, 300, 0, -700, 0, 300, 0, -300].pack("s>*")
+
+    head = [0x00010000, 0, 0, 0x5F0F3CF5, 0, 1000].pack("N4n2")
+    head << ("\0" * 16) << [100, 0, 600, 700, 0, 8, 2, 0, 0].pack("n9")
+    hhea = [0x00010000, 800, -200, 0, 700].pack("Ns>4") + ("\0" * 22) + [3].pack("n")
+    Eikogram::Pdf::Font::Sfnt.rebuild(
+      "\x00\x01\x00\x00".b,
+      "head" => head, "hhea" => hhea, "cmap" => cmap_table, "name" => name_table,
+      "maxp" => [0x00010000, 3, 12, 1].pack("Nn3") + ("\0" * 22),
+      "hmtx" => [700, 0, 700, 100, 700, 100].pack("n6"),
+      "loca" => [0, 0, glyph.bytesize / 2, glyph.bytesize].pack("n4"),
+      "glyf" => glyph * 2
+    )
+  end
 end
