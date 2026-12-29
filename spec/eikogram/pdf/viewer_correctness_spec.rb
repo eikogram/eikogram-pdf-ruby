@@ -11,6 +11,14 @@ RSpec.describe "PDF viewer correctness" do
   let(:document) { Eikogram::Pdf::Document.new }
   let(:page) { document.pages.add(width: 64, height: 48) }
 
+  def add_stamp(target)
+    form = target.document.create_form_xobject(name: "Stamp", bbox: [0, 0, 12, 8])
+    form.canvas.rectangle(0, 0, 12, 8).fill
+    form.finalize!
+    form.register_on_page(target)
+    target.canvas.draw_form_xobject(form.name, at: [40, 8])
+  end
+
   def capture_tool(tool, *args)
     override = ENV.fetch("#{tool.upcase}_BIN", nil)
     Open3.capture2e(override || tool, *args)
@@ -86,6 +94,29 @@ RSpec.describe "PDF viewer correctness" do
     reopened.pages.first.canvas.text("H", at: [8, 8], font: font, size: 40)
 
     expect_rendering(reopened, "1037b28dcde35f6dc8aa2b2daf6c1897")
+  end
+
+  it "renders a newly registered font in raw content on a reopened page" do
+    document.pages.add(width: 64, height: 48)
+    original = StringIO.new
+    document.write(io: original)
+    reopened = Eikogram::Pdf.parse(original.string)
+    font = reopened.fonts.add(StringIO.new(outlined_ttf_bytes))
+    stream = reopened.resolve(reopened.pages.first.value[:Contents])
+    stream.stream = "BT /#{font} 40 Tf 8 8 Td (H) Tj ET\n"
+
+    expect_rendering(reopened, "1037b28dcde35f6dc8aa2b2daf6c1897")
+    add_stamp(reopened.pages.first)
+    expect_rendering(reopened, "b804cfc208c5773cd5f394f2dbedb8bf")
+  end
+
+  it "keeps the existing H visible when adding a Form XObject after the first write" do
+    font = document.fonts.add(StringIO.new(outlined_ttf_bytes))
+    page.canvas.text("H", at: [8, 8], font: font, size: 40)
+    document.write(io: StringIO.new)
+
+    add_stamp(page)
+    expect_rendering(document, "b804cfc208c5773cd5f394f2dbedb8bf")
   end
 
   it "clips a reusable Form XObject to its bounds at two scales" do

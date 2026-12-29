@@ -44,6 +44,25 @@ RSpec.describe Eikogram::Pdf::Writer do
     expect(result.pages[1].resources).to eq({})
   end
 
+  it "binds only the font used in raw content without changing a graphics-only page" do
+    doc.pages.add
+    doc.pages.add.canvas.rectangle(1, 2, 3, 4).fill
+    doc.write(io: io)
+    reopened = Eikogram::Pdf.parse(io.string)
+    font = reopened.fonts.add("Helvetica")
+    reopened.fonts.add("Courier")
+    stream = reopened.resolve(reopened.pages.first.value[:Contents])
+    stream.stream = "BT /#{font} 12 Tf 8 8 Td (Hi) Tj ET\n"
+
+    second = StringIO.new
+    reopened.write(io: second)
+    result = Eikogram::Pdf.parse(second.string)
+    fonts = result.pages.first.resources.fetch(:Font)
+    expect(fonts.keys).to eq([font])
+    expect(result.resolve(fonts.fetch(font)).value).to include(BaseFont: :Helvetica)
+    expect(result.pages[1].resources).to eq({})
+  end
+
   it "writes a trailer with %%EOF" do
     described_class.write(doc, io)
     io.rewind

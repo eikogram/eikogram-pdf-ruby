@@ -46,14 +46,12 @@ module Eikogram
         end
 
         # Register this Form XObject in a page's /Resources /XObject dict
-        # so it can be referenced via the /Do operator.
+        # so it can be referenced via the /Do operator. Copy both levels
+        # so the page keeps inherited entries without stamping its siblings.
         def register_on_page(page)
-          resources = page.value[:Resources]
-          resources = {} unless resources.is_a?(::Hash)
-          xobjects = resources[:XObject] || {}
-          xobjects[@name] = @stream.ref
-          resources[:XObject] = xobjects
-          page.value[:Resources] = resources
+          resources = dictionary(document.pages.resources_for_write(page))
+          xobjects = dictionary(resources[:XObject])
+          page.value[:Resources] = resources.merge(XObject: xobjects.merge(@name => @stream.ref))
         end
 
         # Draw this Form XObject on a canvas at the given position.
@@ -63,6 +61,14 @@ module Eikogram
           target_canvas.scale(scale) if (scale - 1.0).abs > 1e-9
           target_canvas.append(" /#{@name} Do\n")
           target_canvas.emit_op(Eikogram::Pdf::Content::Operator::RestoreGraphicsState)
+        end
+
+        private
+
+        def dictionary(entry)
+          resolved = document.resolve(entry)
+          resolved = resolved.value if resolved.is_a?(Eikogram::Pdf::Model::Cos::Dictionary)
+          resolved.is_a?(::Hash) ? resolved : {}
         end
       end
     end

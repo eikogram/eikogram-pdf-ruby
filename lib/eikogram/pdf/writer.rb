@@ -336,20 +336,23 @@ module Eikogram
         seed_file_identifier
       end
 
+      def each_indirect_object
+        document.each_indirect_object do |obj|
+          yield obj.is_a?(Eikogram::Pdf::Model::Type::Page) ? page_for_write(obj) : obj
+        end
+      end
+
       # PDF/A (ISO 19005-2, 6.2.2) requires every page whose content
       # references resources to carry an EXPLICIT /Resources entry;
       # inherited-only resources fail validation. Even a page using no
       # resources needs an empty dictionary (ISO 32000-1, Table 30).
       # Only materialize it on the output copy so later edits can inherit
       # newly registered resources from the page tree.
-      def each_indirect_object
-        document.each_indirect_object do |obj|
-          if obj.is_a?(Eikogram::Pdf::Model::Type::Page) && !obj.value.key?(:Resources)
-            value = obj.value.merge(Resources: obj.resources || {})
-            obj = document.wrap(value, oid: obj.oid, gen: obj.gen)
-          end
-          yield obj
-        end
+      def page_for_write(page)
+        resources = document.pages.resources_for_write(page)
+        return page if resources == page.value[:Resources]
+
+        document.wrap(page.value.merge(Resources: resources), oid: page.oid, gen: page.gen)
       end
 
       # ISO 32000-1 s14.4: the trailer shall carry a /ID file
