@@ -106,6 +106,11 @@ module Eikogram
           @graphics_state = @graphics_state.with(**overrides)
         end
 
+        # With column vectors, the local matrix acts on points before the current CTM.
+        def concat_matrix(matrix)
+          update_graphics_state(ctm: @graphics_state.ctm * matrix)
+        end
+
         # A font_name override (from Tf) replaces any font an earlier
         # `gs /Font` set, so only one font is ever in effect.
         def update_text_state(**overrides)
@@ -276,7 +281,7 @@ module Eikogram
             @current_path = []
             @pending_clip = nil
             @resources = fields[:Resources] || @resources
-            update_graphics_state(ctm: form_matrix(fields[:Matrix]) * @graphics_state.ctm)
+            concat_matrix(form_matrix(fields[:Matrix]))
             clip_to_bbox(fields[:BBox])
             group = transparency_group(fields[:Group])
             begin_transparency_group(group, @graphics_state) if group

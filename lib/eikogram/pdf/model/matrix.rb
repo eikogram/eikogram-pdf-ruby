@@ -45,7 +45,7 @@ module Eikogram
 
         # Compose with +other+. Column-vector convention: the product
         # `M1 * M2` first transforms a point by M2, then by M1. Matches
-        # PDF's `cm` operator (CTM_new = M_argument * CTM_old).
+        # PDF's `cm` operator as CTM_new = CTM_old * M_argument.
         def *(other)
           Matrix.new(
             @a * other.a + @c * other.b,
