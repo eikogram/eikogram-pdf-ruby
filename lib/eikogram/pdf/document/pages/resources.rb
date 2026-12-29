@@ -28,22 +28,14 @@ module Eikogram
             names
           end
 
-          def resources_for(page)
-            resources = page.resources || {}
-            return resources unless @registered
-
-            root = pages_root.value[:Resources]
-            return resources if resources.equal?(root)
-
-            missing = missing_resources(resources, root)
-            return resources if missing.empty?
-
-            each_page_resource(page) do |category, name|
-              ref = missing.delete([category, name])
-              next unless ref
-
-              resources = with_resource(resources, category, name, ref)
-              break if missing.empty?
+          # Remember the original inherited names separately from the live
+          # page. Root registrations use copy-on-write, so pages sharing the
+          # same original dictionary can keep a single reference to it.
+          def resources_for_write(page)
+            resources = resources_for(page)
+            unless page.value[:Resources]
+              @initial_resources ||= {}
+              @initial_resources[page.oid] ||= resources
             end
             resources
           end
@@ -61,6 +53,46 @@ module Eikogram
           end
 
           private
+
+          def resources_for(page)
+            resources = page.resources || {}
+            return resources unless @registered
+
+            root = pages_root.value[:Resources]
+            if resources.equal?(root)
+              original = @initial_resources&.[](page.oid)
+              return resources if original.nil? || original.equal?(root)
+
+              resources = without_later_registrations(root, original)
+            end
+
+            missing = missing_resources(resources, root)
+            return resources if missing.empty?
+
+            each_page_resource(page) do |category, name|
+              ref = missing.delete([category, name])
+              next unless ref
+
+              resources = with_resource(resources, category, name, ref)
+              break if missing.empty?
+            end
+            resources
+          end
+
+          # Keep manual tree edits and pre-existing bindings. Only later
+          # builder registrations need to be selected by page usage.
+          def without_later_registrations(root, original)
+            resources = dictionary(root)
+            @registered.each do |category, names|
+              previous = entries(original, category)
+              added = names.reject { |name| previous.key?(name) }
+              next if added.empty?
+
+              retained = entries(root, category).except(*added)
+              resources = retained.empty? ? resources.except(category) : resources.merge(category => retained)
+            end
+            resources
+          end
 
           def dictionary(value)
             obj = document.resolve(value)

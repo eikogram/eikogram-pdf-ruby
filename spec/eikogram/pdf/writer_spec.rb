@@ -23,6 +23,30 @@ RSpec.describe Eikogram::Pdf::Writer do
     expect(round_trip(doc).pages.first.value[:Resources][:Font]).to include(font)
   end
 
+  it "keeps graphics-only siblings free of new tree bindings across writes without reopening" do
+    target = doc.pages.add
+    sibling = doc.pages.add
+    sibling.canvas.rectangle(1, 2, 3, 4).fill
+    original = sibling.decoded_content
+    expect(round_trip(doc).pages[1].resources).to eq({})
+
+    font = doc.fonts.add("Helvetica")
+    target.canvas.text("Hi", at: [8, 8], font: font, size: 16)
+    second = round_trip(doc)
+    expect(second.pages.first.resources[:Font]).to include(font)
+    expect(second.pages[1].resources).to eq({})
+
+    logo = doc.create_form_xobject(name: "Logo")
+    doc.pages.attach_resource(:XObject, logo.name, logo.stream.ref)
+    target.canvas.draw_form_xobject(logo.name)
+    third = round_trip(doc)
+    expect(third.pages.first.resources[:Font]).to include(font)
+    expect(third.pages.first.resources[:XObject]).to eq(Logo: logo.stream.ref)
+    expect(third.pages[1].resources).to eq({})
+    expect(third.pages[1].decoded_content).to eq(original)
+    expect(sibling.value).not_to have_key(:Resources)
+  end
+
   context "when editing pages after a write" do
     let(:reopened) do
       doc.pages.add

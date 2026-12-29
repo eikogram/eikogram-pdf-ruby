@@ -124,6 +124,43 @@ RSpec.describe "PDF viewer correctness" do
     expect_rendering(document, "b804cfc208c5773cd5f394f2dbedb8bf")
   end
 
+  it "renders a stamp after a reopened compressed stream without changing its bytes" do
+    font = document.fonts.add(StringIO.new(outlined_ttf_bytes))
+    page.canvas.text("H", at: [8, 8], font: font, size: 40)
+    document.config["writer.compress_streams"] = true
+    document.config["writer.compress_min_size"] = 1
+    reopened = reopen(document)
+    target = reopened.pages.first
+    original = reopened.resolve(target.value[:Contents])
+    expect(original.value[:Filter]).to eq(:FlateDecode)
+    bytes = original.stream.dup
+
+    reopened.stamps.stamp_page(target, stamp(reopened).stream, at: [40, 8])
+    expect_rendering(reopened, "b804cfc208c5773cd5f394f2dbedb8bf") do |pdf|
+      result = Eikogram::Pdf.parse(File.binread(pdf))
+      expect(result.pages.first.value[:Contents].first).to eq(original.ref)
+      expect(result.resolve(original.ref).stream).to eq(bytes)
+    end
+  end
+
+  it "renders a stamp after every stream in a reopened Contents array" do
+    font = document.fonts.add(StringIO.new(outlined_ttf_bytes))
+    first = document.resolve(page.value[:Contents])
+    first.stream = "BT /#{font} 40 Tf\n"
+    last = document.add({}, type: Eikogram::Pdf::Model::Cos::Stream)
+    last.stream = "8 8 Td (H) Tj ET"
+    page[:Contents] = [first.ref, last.ref]
+    reopened = reopen(document)
+
+    reopened.stamps.stamp_everywhere(stamp(reopened).stream, at: [40, 8])
+    expect_rendering(reopened, "b804cfc208c5773cd5f394f2dbedb8bf") do |pdf|
+      result = Eikogram::Pdf.parse(File.binread(pdf))
+      expect(result.pages.first.value[:Contents].first(2)).to eq([first.ref, last.ref])
+      expect(result.resolve(first.ref).stream).to eq(first.stream)
+      expect(result.resolve(last.ref).stream).to eq(last.stream)
+    end
+  end
+
   it "clips a reusable Form XObject to its bounds at two scales" do
     form = document.create_form_xobject(name: "Stamp", bbox: [0, 0, 12, 8])
     form.canvas.rectangle(0, 0, 16, 8).fill

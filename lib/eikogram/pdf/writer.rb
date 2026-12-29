@@ -360,7 +360,7 @@ module Eikogram
           # Emit explicit resources (also required for PDF/A) without
           # shadowing inheritance on the live page between writes.
           if obj.is_a?(Model::Type::Page)
-            resources = document.pages.resources_for(obj)
+            resources = document.pages.resources_for_write(obj)
             obj = document.wrap(obj.value.merge(Resources: resources), type: obj.class, oid: obj.oid, gen: obj.gen)
           end
           yield obj
