@@ -128,7 +128,7 @@ module Eikogram
         end
 
         def clip(path, mode, rule)
-          return unless path && [RGN_AND, RGN_COPY].include?(mode)
+          return unless path && !path.empty? && [RGN_AND, RGN_COPY].include?(mode)
 
           if mode == RGN_COPY && !@dc.clips.empty?
             unwind

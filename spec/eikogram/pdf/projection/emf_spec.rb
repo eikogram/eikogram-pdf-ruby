@@ -253,6 +253,18 @@ RSpec.describe Pdfrb::Projection::Emf do
         expect(stream).to end_with("S\nQ\nQ\n")
       end
 
+      it "warns on an empty RGN_AND path without emitting a clip operator", :aggregate_failures do
+        result = adapter(*bracket, records::SelectClipPath.new(i_type: 67, region_mode: 1), line)
+        expect(Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content).to eq(project(line))
+        expect(result.warnings).to eq([described_class::UnsupportedRecord.new(67, nil)])
+      end
+
+      it "warns on an empty RGN_COPY path without discarding the existing clip", :aggregate_failures do
+        result = adapter(intersect, *bracket, records::SelectClipPath.new(i_type: 67, region_mode: 5), line)
+        expect(Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content).to eq(project(intersect, line))
+        expect(result.warnings).to eq([described_class::UnsupportedRecord.new(67, nil)])
+      end
+
       it "warns once for an unsupported clip mode, leaving the existing clip in effect" do
         result = adapter(save, intersect, *select_clip(2), line, restore)
         expect(result.warnings).to eq([described_class::UnsupportedRecord.new(67, nil)])
