@@ -10,6 +10,8 @@ module Eikogram
 
         autoload :DeviceContext, "pdfrb/projection/emf/device_context"
         autoload :Path, "pdfrb/projection/emf/path"
+        autoload :Text, "pdfrb/projection/emf/text"
+        include Text
 
         Records = Eikogram::Emf::Emr::Binary::Records
         UnsupportedRecord = Data.define(:type_id, :offset)
@@ -49,11 +51,17 @@ module Eikogram
             @objects[wire.ih_pen.to_i] = DeviceContext.pen(wire)
           when Records::CreateBrushIndirect
             @objects[wire.ih_brush.to_i] = DeviceContext.brush(wire)
+          when Records::CreateFontIndirectW
+            @objects[wire.ih_object.to_i] = font_for(wire.elw)
           when Records::SelectObject then @dc.select(@objects[wire.ih_object.to_i])
           when Records::DeleteObject
             handle = wire.ih_object.to_i
             handle.anybits?(0x80000000) || @objects.delete(handle)
           when Records::SetPolyFillMode then @dc.rule = wire.poly_fill_mode == 2 ? :nonzero : :even_odd
+          when Records::SetTextAlign then @dc.align = wire.text_align_mode.to_i
+          when Records::SetTextColor then @dc.text_color = DeviceContext.rgb(wire.color)
+          when Records::SetBkColor then @dc.background = DeviceContext.rgb(wire.color)
+          when Records::ExtTextOutA, Records::ExtTextOutW then draw_text(wire)
           else @dc.map(wire) || project_path(wire)
           end
         end
