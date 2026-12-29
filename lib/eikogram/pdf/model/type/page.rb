@@ -14,23 +14,28 @@ module Eikogram
           arlington_object "PageObject"
           register_type :Page
 
-          # Returns a +Content::Canvas+ bound to this page's /Contents
-          # stream. Auto-creates a Contents stream if the page has
-          # none. Memoised per page instance.
-          def canvas
-            @canvas ||= begin
-              ref = value[:Contents]
-              stream =
-                if ref.nil?
-                  new_stream = document.add({}, type: Eikogram::Pdf::Model::Cos::Stream)
-                  new_stream.stream = ""
-                  value[:Contents] = new_stream.ref
-                  new_stream
-                else
-                  document.resolve(ref)
-                end
-              Eikogram::Pdf::Content::Canvas.new(stream, document: document)
-            end
+          # Reuse a writable stream or append one after filtered or
+          # multi-stream contents. Pass create: false to inspect Canvas
+          # usage without creating a Canvas or changing /Contents.
+          def canvas(create: true)
+            return @canvas unless create
+            return @canvas if @canvas && !@canvas.stream.value[:Filter]
+
+            stream = document.resolve(value[:Contents])
+            return append_canvas unless stream.is_a?(Eikogram::Pdf::Model::Cos::Stream) && !stream.value[:Filter]
+
+            @canvas = Eikogram::Pdf::Content::Canvas.new(stream, document: document)
+          end
+
+          # Draw after the current contents without editing a shared or
+          # filtered stream. A newline separates the new operators even
+          # when the preceding stream ends in a token or a comment.
+          def append_canvas
+            previous = content_streams
+            stream = document.add({}, type: Eikogram::Pdf::Model::Cos::Stream)
+            stream.stream = "\n" unless previous.empty?
+            value[:Contents] = previous.empty? ? stream.ref : previous + [stream.ref]
+            @canvas = Eikogram::Pdf::Content::Canvas.new(stream, document: document)
           end
 
           # Resolve and concatenate the page's content-stream bytes.
@@ -44,8 +49,7 @@ module Eikogram
               raise Eikogram::Pdf::FilterError, "Page content decoded byte limit must be a non-negative integer"
             end
 
-            streams = contents.is_a?(::Array) ? contents : [contents]
-            streams.each_with_object(+"".b) do |ref_or_stream, buf|
+            content_streams.each_with_object(+"".b) do |ref_or_stream, buf|
               stream = document.resolve(ref_or_stream)
               next unless stream.is_a?(Eikogram::Pdf::Model::Cos::Stream)
 
@@ -203,6 +207,17 @@ module Eikogram
           end
 
           private
+
+          def content_streams
+            contents = value[:Contents]
+            resolved = document.resolve(contents)
+            case resolved
+            when nil then []
+            when ::Array then resolved
+            when Eikogram::Pdf::Model::PdfArray then resolved.value
+            else [contents]
+            end
+          end
 
           def inheritable(key)
             cur = self

@@ -35,25 +35,18 @@ module Eikogram
           @canvas
         end
 
-        # Finalize: copy the canvas content into the Form XObject stream
-        # and register it in the document's resource names. Called
-        # automatically before write.
+        # Copy the canvas content and its resource bindings into the form.
         def finalize!
           return unless @contents_stream
 
           @stream.stream = @contents_stream.stream
-          @stream.value[:Resources] = @contents_stream.value[:Resources] || {}
+          @stream.value[:Resources] = document.pages.form_resources(@canvas)
         end
 
         # Register this Form XObject in a page's /Resources /XObject dict
         # so it can be referenced via the /Do operator.
         def register_on_page(page)
-          resources = page.value[:Resources]
-          resources = {} unless resources.is_a?(::Hash)
-          xobjects = resources[:XObject] || {}
-          xobjects[@name] = @stream.ref
-          resources[:XObject] = xobjects
-          page.value[:Resources] = resources
+          document.pages.register_xobject(page, name, stream.ref)
         end
 
         # Draw this Form XObject on a canvas at the given position.

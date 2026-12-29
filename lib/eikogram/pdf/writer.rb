@@ -129,7 +129,7 @@ module Eikogram
         @io << document.io.read
         dispatch_before_write
         # Emit only the modified objects.
-        document.each_indirect_object do |obj|
+        each_indirect_object do |obj|
           next unless obj.indirect?
 
           @xref_offsets[obj.oid] = @io.pos
@@ -333,28 +333,7 @@ module Eikogram
       def dispatch_before_write
         document.dispatch_message(:before_write)
         compress_content_streams if document.config["writer.compress_streams"]
-        normalize_page_resources
         seed_file_identifier
-      end
-
-      # PDF/A (ISO 19005-2, 6.2.2) requires every page whose content
-      # references resources to carry an EXPLICIT /Resources entry;
-      # inherited-only resources fail validation. Copy the page-tree
-      # root's resources onto pages that lack their own.
-      def normalize_page_resources
-        root = document.catalog && document.object(document.catalog.value[:Pages])
-        return unless root.is_a?(Eikogram::Pdf::Model::Cos::Dictionary)
-
-        inherited = root.value[:Resources]
-        return if inherited.nil?
-
-        Array(root.value[:Kids]).each do |kid_ref|
-          page = document.resolve(kid_ref)
-          next unless page.is_a?(Eikogram::Pdf::Model::Cos::Dictionary)
-          next if page.value.key?(:Resources)
-
-          page.value[:Resources] = inherited
-        end
       end
 
       # ISO 32000-1 s14.4: the trailer shall carry a /ID file
@@ -366,7 +345,7 @@ module Eikogram
         return if existing[:ID]
 
         fingerprint = +@serializer.serialize(document.catalog.value)
-        each_indirect_object { |obj| fingerprint << obj.oid.to_s << "," }
+        document.each_indirect_object { |obj| fingerprint << obj.oid.to_s << "," }
         digest = ::Digest::MD5.digest(fingerprint)
         existing[:ID] = [digest, digest]
       end
@@ -377,7 +356,15 @@ module Eikogram
       end
 
       def each_indirect_object
-        document.each_indirect_object { |obj| yield obj }
+        document.each_indirect_object do |obj|
+          # Emit explicit resources (also required for PDF/A) without
+          # shadowing inheritance on the live page between writes.
+          if obj.is_a?(Model::Type::Page)
+            resources = document.pages.resources_for_write(obj)
+            obj = document.wrap(obj.value.merge(Resources: resources), type: obj.class, oid: obj.oid, gen: obj.gen)
+          end
+          yield obj
+        end
       end
 
       def root_reference

@@ -15,6 +15,7 @@ RSpec.describe Eikogram::Pdf::Document::FormXObject do
     expect(form.stream[:Subtype]).to eq(:Form)
     expect(form.stream[:BBox]).to eq([0, 0, 100, 50])
     expect(form.stream.stream).to include("LOGO")
+    expect(form.stream.value[:Resources].dig(:Font, font)).to eq(doc.pages.pages_root.value[:Resources][:Font][font])
   end
 
   it "registers on a page" do
@@ -24,6 +25,71 @@ RSpec.describe Eikogram::Pdf::Document::FormXObject do
 
     xobjects = page.value[:Resources][:XObject]
     expect(xobjects[:Header]).not_to be_nil
+  end
+
+  it "copies inherited indirect dictionaries without changing the sibling or the originals" do
+    page = doc.pages.add
+    sibling = doc.pages.add
+    logo = doc.create_form_xobject(name: "Logo")
+    xobjects = doc.add({ Logo: logo.stream.ref })
+    resources = doc.add({ XObject: xobjects.ref, ColorSpace: { Ink: :DeviceGray } })
+    doc.pages.pages_root[:Resources] = resources.ref
+    stamp = doc.create_form_xobject(name: "Stamp")
+    stamp.register_on_page(page)
+
+    expect(page.resources).to eq(ColorSpace: { Ink: :DeviceGray },
+                                 XObject: { Logo: logo.stream.ref, Stamp: stamp.stream.ref })
+    expect(sibling.resources).to eq(resources.ref)
+    expect(resources.value[:XObject]).to eq(xobjects.ref)
+    expect(xobjects.value).to eq(Logo: logo.stream.ref)
+  end
+
+  it "detaches a shared direct XObject dictionary after a write" do
+    page = doc.pages.add
+    sibling = doc.pages.add
+    logo = doc.create_form_xobject(name: "Logo")
+    xobjects = { Logo: logo.stream.ref }
+    page[:Resources] = { XObject: xobjects }
+    sibling[:Resources] = { XObject: xobjects }
+    doc.write(io: StringIO.new)
+
+    stamp = doc.create_form_xobject(name: "Stamp")
+    stamp.register_on_page(page)
+    expect(page.resources[:XObject]).to include(Stamp: stamp.stream.ref)
+    expect(sibling.resources).to eq(XObject: { Logo: logo.stream.ref })
+    expect(xobjects).to eq(Logo: logo.stream.ref)
+  end
+
+  it "keeps a font used before malformed raw content when registering a form" do
+    doc.pages.add
+    output = StringIO.new
+    doc.write(io: output)
+    reopened = Eikogram::Pdf.parse(output.string)
+    page = reopened.pages.first
+    font = reopened.fonts.add("Helvetica")
+    content = "BT /#{font} 12 Tf (Hi) Tj ET\n["
+    reopened.resolve(page.value[:Contents]).stream = content
+    stamp = reopened.create_form_xobject(name: "Stamp")
+    stamp.register_on_page(page)
+
+    expect(page.resources[:XObject]).to include(Stamp: stamp.stream.ref)
+    expect(page.resources[:Font]).to include(font)
+    expect(page.decoded_content).to eq(content)
+  end
+
+  it "allocates a fresh stamp name when stamping the same page after reopening" do
+    page = doc.pages.add
+    first = doc.create_form_xobject
+    name = doc.stamps.stamp_page(page, first.stream)
+    output = StringIO.new
+    doc.write(io: output)
+    reopened = Eikogram::Pdf.parse(output.string)
+
+    second = reopened.create_form_xobject
+    target = reopened.pages.first
+    added = reopened.stamps.stamp_page(target, second.stream)
+    expect(added).not_to eq(name)
+    expect(target.resources[:XObject]).to eq(name => first.stream.ref, added => second.stream.ref)
   end
 
   it "round-trips through write + read" do

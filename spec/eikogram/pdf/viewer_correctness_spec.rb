@@ -11,6 +11,19 @@ RSpec.describe "PDF viewer correctness" do
   let(:document) { Eikogram::Pdf::Document.new }
   let(:page) { document.pages.add(width: 64, height: 48) }
 
+  def reopen(doc)
+    output = StringIO.new
+    doc.write(io: output)
+    Eikogram::Pdf.parse(output.string)
+  end
+
+  def stamp(doc)
+    form = doc.create_form_xobject(name: "Stamp", bbox: [0, 0, 12, 8])
+    form.canvas.rectangle(0, 0, 12, 8).fill
+    form.finalize!
+    form
+  end
+
   def capture_tool(tool, *args)
     override = ENV.fetch("#{tool.upcase}_BIN", nil)
     Open3.capture2e(override || tool, *args)
@@ -50,7 +63,6 @@ RSpec.describe "PDF viewer correctness" do
   # Path-only pages still need /Resources. No font or XObject registration
   # creates the dictionary for these fixtures.
   it "renders a raw content stream through the classic writer" do
-    page[:Resources] = {}
     document.resolve(page.value[:Contents]).stream = "4 6 16 10 re f\n"
     expect_rendering(document, "439058e504ae43bf0f8c2b24f526ef14")
   end
@@ -59,13 +71,11 @@ RSpec.describe "PDF viewer correctness" do
     document.version = "1.5"
     document.config["writer.use_xref_stream"] = true
     document.config["writer.pack_object_streams"] = true
-    page[:Resources] = {}
     document.resolve(page.value[:Contents]).stream = "4 6 16 10 re f\n"
     expect_rendering(document, "439058e504ae43bf0f8c2b24f526ef14")
   end
 
   it "paints overlapping red and blue Canvas paths in order" do
-    page[:Resources] = {}
     canvas = page.canvas
     canvas.fill_color([:rgb, 1, 0, 0]).rectangle(8, 8, 32, 24).fill
     canvas.fill_color([:rgb, 0, 0, 1]).rectangle(24, 16, 32, 24).fill
@@ -82,6 +92,75 @@ RSpec.describe "PDF viewer correctness" do
     end
   end
 
+  it "renders a Canvas font registered after reopening an empty page" do
+    document.pages.add(width: 64, height: 48)
+    reopened = reopen(document)
+    font = reopened.fonts.add(StringIO.new(outlined_ttf_bytes))
+    reopened.pages.first.canvas.text("H", at: [8, 8], font: font, size: 40)
+
+    expect_rendering(reopened, "1037b28dcde35f6dc8aa2b2daf6c1897")
+  end
+
+  it "renders a new font in raw Contents on a reopened page, then adds a stamp" do
+    document.pages.add(width: 64, height: 48)
+    reopened = reopen(document)
+    font = reopened.fonts.add(StringIO.new(outlined_ttf_bytes))
+    target = reopened.pages.first
+    reopened.resolve(target.value[:Contents]).stream = "BT /#{font} 40 Tf 8 8 Td (H) Tj ET\n"
+    expect_rendering(reopened, "1037b28dcde35f6dc8aa2b2daf6c1897")
+
+    reopened.stamps.stamp_page(target, stamp(reopened).stream, at: [40, 8])
+    expect_rendering(reopened, "b804cfc208c5773cd5f394f2dbedb8bf")
+  end
+
+  it "keeps the H visible when a Form XObject is added after the first write" do
+    font = document.fonts.add(StringIO.new(outlined_ttf_bytes))
+    page.canvas.text("H", at: [8, 8], font: font, size: 40)
+    document.write(io: StringIO.new)
+
+    form = stamp(document)
+    form.register_on_page(page)
+    page.canvas.draw_form_xobject(form.name, at: [40, 8])
+    expect_rendering(document, "b804cfc208c5773cd5f394f2dbedb8bf")
+  end
+
+  it "renders a stamp after a reopened compressed stream without changing its bytes" do
+    font = document.fonts.add(StringIO.new(outlined_ttf_bytes))
+    page.canvas.text("H", at: [8, 8], font: font, size: 40)
+    document.config["writer.compress_streams"] = true
+    document.config["writer.compress_min_size"] = 1
+    reopened = reopen(document)
+    target = reopened.pages.first
+    original = reopened.resolve(target.value[:Contents])
+    expect(original.value[:Filter]).to eq(:FlateDecode)
+    bytes = original.stream.dup
+
+    reopened.stamps.stamp_page(target, stamp(reopened).stream, at: [40, 8])
+    expect_rendering(reopened, "b804cfc208c5773cd5f394f2dbedb8bf") do |pdf|
+      result = Eikogram::Pdf.parse(File.binread(pdf))
+      expect(result.pages.first.value[:Contents].first).to eq(original.ref)
+      expect(result.resolve(original.ref).stream).to eq(bytes)
+    end
+  end
+
+  it "renders a stamp after every stream in a reopened Contents array" do
+    font = document.fonts.add(StringIO.new(outlined_ttf_bytes))
+    first = document.resolve(page.value[:Contents])
+    first.stream = "BT /#{font} 40 Tf\n"
+    last = document.add({}, type: Eikogram::Pdf::Model::Cos::Stream)
+    last.stream = "8 8 Td (H) Tj ET"
+    page[:Contents] = [first.ref, last.ref]
+    reopened = reopen(document)
+
+    reopened.stamps.stamp_everywhere(stamp(reopened).stream, at: [40, 8])
+    expect_rendering(reopened, "b804cfc208c5773cd5f394f2dbedb8bf") do |pdf|
+      result = Eikogram::Pdf.parse(File.binread(pdf))
+      expect(result.pages.first.value[:Contents].first(2)).to eq([first.ref, last.ref])
+      expect(result.resolve(first.ref).stream).to eq(first.stream)
+      expect(result.resolve(last.ref).stream).to eq(last.stream)
+    end
+  end
+
   it "clips a reusable Form XObject to its bounds at two scales" do
     form = document.create_form_xobject(name: "Stamp", bbox: [0, 0, 12, 8])
     form.canvas.rectangle(0, 0, 16, 8).fill
@@ -94,7 +173,6 @@ RSpec.describe "PDF viewer correctness" do
 
   it "projects a 20 by 12 rectangle six pixels from the left and eight from the top" do
     projection = Eikogram::Pdf::Projection::Base.new(bbox: [-4, 6, 28, 30], scale: 2)
-    projection.document.pages.first[:Resources] = {}
     projection.canvas.rectangle(-1, 10, 10, 6).fill
     expect_rendering(projection.document, "678214b919ad992e2b23351fefc79e48")
   end

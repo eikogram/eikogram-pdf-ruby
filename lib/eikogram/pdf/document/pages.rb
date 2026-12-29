@@ -6,7 +6,9 @@ module Eikogram
       # Page-tree facade. Exposes +add+, +[]+, +each+, +count+,
       # +delete+ against the Catalog's /Pages tree.
       class Pages
+        autoload :Resources, "eikogram/pdf/document/pages/resources"
         include Enumerable
+        include Resources
 
         attr_reader :document
 
@@ -136,17 +138,6 @@ module Eikogram
             yield page, i
             i += 1
           end
-        end
-
-        # Attach +ref+ under +category+ (e.g. :Font, :XObject,
-        # :Shading) in the page-tree root's /Resources, where every
-        # page inherits it (s7.7.3.2). The single seam for resource
-        # placement — placement policy changes land here.
-        def attach_resource(category, name, ref)
-          root = pages_root
-          root.value[:Resources] ||= {}
-          root.value[:Resources][category] ||= {}
-          root.value[:Resources][category][name] = ref
         end
 
         # The page-tree root (Catalog /Pages), seeding an empty tree if
