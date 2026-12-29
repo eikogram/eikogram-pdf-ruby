@@ -237,7 +237,7 @@ module Eikogram
 
           begin
             parser = Eikogram::Pdf::Font::AFMParser.from_file(afm_path)
-            widths = build_winansi_widths(parser)
+            widths = build_afm_widths(parser)
             @afm_metrics[resource] = {
               widths: widths,
               ascent: parser.ascender || 800,
@@ -288,24 +288,24 @@ module Eikogram
           end
         end
 
-        def build_winansi_widths(parser)
-          widths = Array.new(256, DEFAULT_WIDTH)
-          (0..127).each do |byte|
-            metric = parser.char_metrics[byte]
-            widths[byte] = metric[:width].to_i if metric && metric[:width]
+        def build_afm_widths(parser)
+          # Symbol and ZapfDingbats keep their AFM codes.
+          native = parser.encoding_scheme == "FontSpecific"
+          Array.new(256) do |byte|
+            key = native ? byte : winansi_metric_key(byte)
+            parser.char_metrics.dig(key, :width)&.to_i || DEFAULT_WIDTH
           end
-          table = Eikogram::Pdf::Font::Encoding::WinAnsiEncoding::TABLE
-          (128..255).each do |byte|
-            cp = table[byte]
-            next unless cp
+        end
 
-            glyph_name = unicode_to_glyph_name(cp)
-            next unless glyph_name
+        # WinAnsi matches the AFM's StandardEncoding in the ASCII range
+        # except at the two quote positions.
+        def winansi_metric_key(byte)
+          return "quotesingle" if byte == 0x27
+          return "grave" if byte == 0x60
+          return byte if byte < 128
 
-            metric = parser.char_metrics[glyph_name]
-            widths[byte] = metric[:width].to_i if metric && metric[:width]
-          end
-          widths
+          cp = Eikogram::Pdf::Font::Encoding::WinAnsiEncoding::TABLE[byte]
+          unicode_to_glyph_name(cp) if cp
         end
 
         def unicode_to_glyph_name(cp)

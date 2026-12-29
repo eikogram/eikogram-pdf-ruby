@@ -45,6 +45,11 @@ RSpec.describe Eikogram::Pdf::Projection do
       CONTENT
     end
 
+    it "can scale a source whose y axis already points up" do
+      base = described_class.new(bbox: model.bbox, scale: model.scale, y_down: false)
+      expect(base.document.pages.first.decoded_content).to eq("1.25 0 0 1.25 0 0 cm\n")
+    end
+
     it "fixes the dates, producer and both file identifiers" do
       expect(pdf.metadata).to have_attributes(creation_date: "D:19700101000000Z",
                                               mod_date: "D:19700101000000Z",
