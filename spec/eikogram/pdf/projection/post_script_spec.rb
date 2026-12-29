@@ -1,0 +1,293 @@
+# frozen_string_literal: true
+
+require "spec_helper"
+
+RSpec.describe Eikogram::Pdf::Projection::PostScript do
+  let(:projection) { described_class.new(Eikogram::Postscript.parse(source)) }
+  let(:bytes) { write(projection) }
+  let(:page) { Eikogram::Pdf.parse(bytes).pages.first }
+  let(:content) { page.decoded_content }
+
+  def write(adapter)
+    io = StringIO.new("".b)
+    adapter.document.write(io: io)
+    io.string
+  end
+
+  shared_examples "a single-page projection" do |bounds|
+    it "writes a deterministic, Lens-valid PDF" do
+      expect(projection.warnings).to be_empty
+      expect(bytes).to eq(write(described_class.new(Eikogram::Postscript.parse(source))))
+      expect(Eikogram::Pdf::Lens.validate(bytes).valid).to be(true)
+      expect(page.document.pages.count).to eq(1)
+    end
+
+    it "keeps the BoundingBox and PostScript's upward axis" do
+      expect(page).to have_attributes(media_box: bounds, trim_box: bounds)
+      expect(content).not_to include(" cm\n")
+    end
+  end
+
+  context "with a PS page and a deferred BoundingBox" do
+    let(:source) { read_fixture("projection", "ps", "outline.ps") }
+
+    it_behaves_like "a single-page projection", [5, 15, 65, 70]
+
+    it "fills in RGB and restores both the path and CMYK stroke" do
+      path = <<~PATH
+        10 20 m
+        50 20 l
+        60 30 60 50 50 60 c
+        10 60 l
+        h
+      PATH
+      expect(content).to include(<<~CONTENT)
+        0 0.25 1 0 k
+        0 0.25 1 0 K
+        2 w
+        q
+        0.5 0 1 rg
+        0.5 0 1 RG
+        #{path}f
+        Q
+        #{path}S
+      CONTENT
+    end
+  end
+
+  context "with an EPS label" do
+    let(:source) { read_fixture("projection", "ps", "label.eps") }
+
+    it_behaves_like "a single-page projection", [-12, -5, 108, 45]
+
+    it "clips the background to a curved outline" do
+      expect(content).to include(<<~CONTENT)
+        q
+        -10 0 m
+        0 40 90 40 100 0 c
+        h
+        W
+        n
+        0 0.5 1 rg
+        0 0.5 1 RG
+        -10 0 110 40 re
+        f
+      CONTENT
+    end
+
+    it "uses the selected font and advances the current point between shows" do
+      expect(content).to include(<<~CONTENT)
+        0 0 0 1 k
+        0 0 0 1 K
+        BT
+        1 0 0 1 12 10 Tm
+        /F1 10 Tf
+        (PS) Tj
+        ET
+        BT
+        1 0 0 1 24 10 Tm
+        /F1 10 Tf
+        (!) Tj
+        ET
+        Q
+      CONTENT
+    end
+  end
+
+  it "accepts a program built directly from typed operators without literal nodes" do
+    operators = Eikogram::Postscript::Model::Operators
+    body = [
+      operators::Path::Moveto.new(x: 12, y: 8),
+      operators::Path::Lineto.new(x: 20, y: 30),
+      operators::Painting::Stroke.new,
+    ]
+    program = Eikogram::Postscript::Model::Program.new(body: body)
+    adapter = described_class.new(program)
+    expect(adapter.document.pages.first.decoded_content).to eq("12 8 m\n20 30 l\nS\n")
+    expect(adapter.warnings).to be_empty
+  end
+
+  context "with arithmetic operands" do
+    let(:source) do
+      <<~PS
+        0.5 0.5 add 0 0 setrgbcolor
+        3 2 div setlinewidth
+        10 2 mul 30 moveto 50 50 lineto stroke
+        0 0 1 1 add 1 rectfill
+      PS
+    end
+
+    it "paints with the computed colour, width, coordinates and rectangle dimensions" do
+      expect(content).to eq(<<~CONTENT)
+        1 0 0 rg
+        1 0 0 RG
+        1.5 w
+        20 30 m
+        50 50 l
+        S
+        0 0 2 1 re
+        f
+      CONTENT
+      expect(projection.warnings).to be_empty
+      expect(Eikogram::Pdf::Lens.validate(bytes).valid).to be(true)
+    end
+  end
+
+  context "with numeric definitions" do
+    let(:source) { "/a 10 def a a moveto /b a 2 mul 5 add def b a lineto stroke" }
+
+    it "resolves each name use and chained expressions from the program body" do
+      expect(content).to eq("10 10 m\n25 10 l\nS\n")
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with unresolved operands" do
+    let(:source) do
+      <<~PS
+        1 0 div 0 0 setrgbcolor
+        4 sqrt setlinewidth
+        missing 30 moveto
+        0 0 3 0 div 5 rectfill
+        0 0 2 3 rectstroke
+      PS
+    end
+
+    it "warns on the failed computations and their consumers and resumes with fresh operands" do
+      expect(content).to eq("0 0 2 3 re\nS\n")
+      expected = {
+        2 => "div", 5 => "setrgbcolor", 7 => "sqrt", 8 => "setlinewidth",
+        9 => "missing", 11 => "moveto", 16 => "div", 18 => "rectfill"
+      }
+      expect(projection.warnings).to eq(expected.map do |index, name|
+        described_class::UnsupportedOperator.new(operator: name, body_index: index)
+      end)
+    end
+  end
+
+  context "with a computed value before the first literal" do
+    let(:source) { "count setlinewidth 5 6 7 8 rectstroke" }
+
+    it "does not treat a placeholder as a hand-built operator's width" do
+      expect(content).to eq("5 6 7 8 re\nS\n")
+      expect(projection.warnings.map(&:operator)).to eq(%w[count setlinewidth])
+    end
+  end
+
+  context "with unknown and unimplemented operators" do
+    let(:source) { "mystery 1 0 0 sethsbcolor 5 6 7 8 rectstroke" }
+
+    it "reports typed warnings at the model indices and continues painting" do
+      expected = [
+        described_class::UnsupportedOperator.new(operator: "mystery", body_index: 0),
+        described_class::UnsupportedOperator.new(operator: "sethsbcolor", body_index: 4),
+      ]
+      expect(projection.warnings).to eq(expected)
+      expect(content).to include("5 6 7 8 re\nS\n")
+      expect(page.media_box).to eq([0, 0, 612, 792])
+    end
+  end
+
+  context "with even-odd clipping" do
+    let(:source) { "0 0 moveto 8 8 lineto 0 8 lineto closepath eoclip eofill" }
+
+    it "retains the clipped path for painting" do
+      path = "0 0 m\n8 8 l\n0 8 l\nh\n"
+      expect(content).to include("#{path}W*\nn\n#{path}f*\n")
+    end
+  end
+
+  context "with a dashed stroke and a rectangular clip" do
+    let(:source) do
+      <<~PS
+        1 2 moveto 3 4 lineto
+        0 0 80 40 rectclip
+        0.5 setgray 1 setlinecap 2 setlinejoin 5 setmiterlimit [4 2] 1 setdash
+        5 6 moveto 10 20 rlineto stroke
+      PS
+    end
+
+    it "clears the old path and carries the stroke parameters into the new one" do
+      expect(projection.warnings).to be_empty
+      expect(content).to eq(<<~CONTENT)
+        0 0 80 40 re
+        W
+        n
+        0.5 g
+        0.5 G
+        1 J
+        2 j
+        5 M
+        [4 2] 1 d
+        5 6 m
+        15 26 l
+        S
+      CONTENT
+    end
+  end
+
+  context "with text inside a saved graphics state" do
+    let(:source) do
+      <<~PS
+        /Courier findfont 10 scalefont setfont 5 20 moveto (A) show
+        gsave /Helvetica findfont 8 scalefont setfont 4 7 rmoveto (B) show grestore
+        (C) show
+      PS
+    end
+
+    it "restores both the font and the advanced point" do
+      expect(content).to include("15 27 Tm\n/F2 8 Tf\n(B) Tj", "11 20 Tm\n/F1 10 Tf\n(C) Tj")
+    end
+  end
+
+  context "with Adobe StandardEncoding text" do
+    let(:source) do
+      "/Helvetica findfont 10 scalefont setfont 0 20 moveto (`') show <D0A9C1> show (X) show"
+    end
+
+    it "maps literal and hex strings to the same glyphs in WinAnsi" do
+      expect(projection.warnings).to be_empty
+      expect(content).to include("(\x91\x92) Tj".b, "(\x97'`) Tj".b)
+      expect(Eikogram::Pdf::Lens.validate(bytes).valid).to be(true)
+    end
+
+    it "advances by the emitted glyph widths, including straight and curly quotes" do
+      # Helvetica AFM widths: 222 + 222, then 1000 + 191 + 333.
+      expect(content).to include("4.44 20 Tm", "19.68 20 Tm")
+    end
+  end
+
+  context "with an undefined code or a glyph missing from WinAnsi" do
+    let(:source) { "10 20 moveto <80> show <AE> show (?) show" }
+
+    it "warns on each unsupported show without silently substituting or advancing" do
+      expected = [
+        described_class::UnsupportedOperator.new(operator: "show", body_index: 4),
+        described_class::UnsupportedOperator.new(operator: "show", body_index: 6),
+      ]
+      expect(projection.warnings).to eq(expected)
+      expect(content.scan(" Tj").size).to eq(1)
+      expect(content).to include("10 20 Tm\n/F1 12 Tf\n(?) Tj")
+    end
+  end
+
+  context "with a font-specific encoding" do
+    let(:source) { "/Symbol findfont 10 scalefont setfont 0 20 moveto <27A9> show (A) show" }
+
+    it "keeps the native codes and measures the Symbol glyphs suchthat and heart" do
+      expect(projection.warnings).to be_empty
+      expect(content).to include("('\xA9) Tj".b, "11.92 20 Tm")
+    end
+  end
+
+  context "with arcs" do
+    let(:source) { "10 10 5 0 360 arc closepath stroke 0 0 moveto 10 10 5 0 -90 arcn stroke" }
+
+    it "starts or connects a subpath and uses cubic segments in the requested direction" do
+      expect(content.scan(" c\n").size).to eq(5)
+      expect(content).to start_with("15 10 m\n")
+      expect(content).to include("h\nS\n0 0 m\n15 10 l\n")
+      expect(content).to end_with("10 5 c\nS\n")
+    end
+  end
+end

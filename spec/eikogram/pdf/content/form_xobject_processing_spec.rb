@@ -47,14 +47,15 @@ RSpec.describe Eikogram::Pdf::Content::Processor, "#paint_xobject" do
     it "paints the inner form's path with both forms' /Matrix concatenated onto the CTM" do
       processor.process("/Out Do")
       ctm = processor.events.find { |event| event.first == :paint_path }[1]
-      expect(ctm).to eq(matrix.new(1, 0, 0, 1, 10, 20) * matrix.new(2, 0, 0, 2, 0, 0))
+      expect(ctm).to eq(matrix.new(2, 0, 0, 2, 20, 40))
+      expect(ctm.transform_point(0, 0)).to eq([20.0, 40.0])
     end
 
     it "adds each form's /BBox as a clip entry in that form's space" do
       processor.process("/Out Do")
       clips = processor.events.find { |event| event.first == :paint_path }[2]
       outer_ctm = matrix.new(2, 0, 0, 2, 0, 0)
-      inner_ctm = matrix.new(1, 0, 0, 1, 10, 20) * outer_ctm
+      inner_ctm = matrix.new(2, 0, 0, 2, 20, 40)
       expect(clips).to eq(
         [
           { path: [["re", [0, 0, 50, 50], outer_ctm]], rule: :nonzero },

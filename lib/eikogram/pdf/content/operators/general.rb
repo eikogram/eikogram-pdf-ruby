@@ -25,7 +25,7 @@ module Eikogram
           def self.name; "cm"; end
           def self.invoke(processor, a, b, c, d, e, f)
             m = Eikogram::Pdf::Model::Matrix.new(a, b, c, d, e, f)
-            processor.update_graphics_state(ctm: m * processor.graphics_state.ctm)
+            processor.concat_matrix(m)
           end
           register
         end

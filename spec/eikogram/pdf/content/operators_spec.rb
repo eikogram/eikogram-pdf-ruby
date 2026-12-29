@@ -86,6 +86,11 @@ RSpec.describe "operator invoke hooks" do
     expect(processor.graphics_state.ctm.transform_point(0, 0)).to eq([10.0, 10.0])
   end
 
+  it "applies a second cm translation in the scaled coordinate system" do
+    processor.process("2 0 0 2 0 0 cm 1 0 0 1 10 20 cm 0 0 m 5 5 l S")
+    expect(processor.graphics_state.ctm.transform_point(0, 0)).to eq([20.0, 40.0])
+  end
+
   it "BT resets text + line matrices" do
     Eikogram::Pdf::Content::Operator::BeginText.invoke(processor)
     expect(processor.graphics_state.text_state.text_matrix).to be_identity

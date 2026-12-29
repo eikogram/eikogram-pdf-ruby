@@ -444,6 +444,20 @@ RSpec.describe Eikogram::Pdf::Content::Processor, "#paint_xobject" do
     Eikogram::Pdf::Document.new(io: StringIO.new(output.string)).pages.first
   end
 
+  it "preserves the placement of a scaled form after writing and reading the page" do
+    stamp = doc.create_form_xobject(bbox: [0, 0, 1, 1])
+    stamp.canvas.rectangle(0, 0, 1, 1).stroke
+    stamp.finalize!
+    page = doc.pages.add
+    stamp.register_on_page(page)
+    page.canvas.draw_image(stamp.name, at: [200, 600], width: 50, height: 50)
+
+    parsed = parsed_page(doc)
+    processor = recorder_class.new(resources: parsed.resources, document: parsed.document)
+    processor.process(parsed.decoded_content)
+    expect(processor.events).to eq([[:paint_path, matrix.new(50, 0, 0, 50, 200, 600), 1]])
+  end
+
   it "processes a Form's path operators with the form Matrix concatenated onto the CTM" do
     fm = form("q 5 w 10 20 m 30 40 l S Q", Matrix: [2, 0, 0, 2, 50, 60])
     processor = recorder_class.new(resources: { XObject: { Fm1: fm.ref } }, document: doc)
@@ -451,7 +465,7 @@ RSpec.describe Eikogram::Pdf::Content::Processor, "#paint_xobject" do
 
     # The CTM inside the form is the one `Matrix cm` would set.
     inner_ctm = described_class.new.process("1 0 0 1 7 0 cm 2 0 0 2 50 60 cm").graphics_state.ctm
-    expect(inner_ctm).not_to eq(matrix.translate(7, 0))
+    expect(inner_ctm).to eq(matrix.new(2, 0, 0, 2, 57, 60))
     expect(processor.events).to eq(
       [[:move_to, 10.0, 20.0, inner_ctm], [:paint_path, inner_ctm, 1],
        [:move_to, 0.0, 0.0, matrix.translate(7, 0)], [:paint_path, matrix.translate(7, 0), 0]]
