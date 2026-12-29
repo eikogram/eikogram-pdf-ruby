@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+autoload :Pdfrb, "pdfrb/projection"
+
 module Eikogram
   module Pdf
     autoload :VERSION, "eikogram/pdf/version"

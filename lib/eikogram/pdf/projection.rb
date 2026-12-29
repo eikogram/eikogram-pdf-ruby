@@ -6,6 +6,7 @@ module Eikogram
     module Projection
       autoload :Base, "eikogram/pdf/projection/base"
       autoload :Cgm, "eikogram/pdf/projection/cgm"
+      autoload :Emf, "pdfrb/projection/emf"
       autoload :PostScript, "eikogram/pdf/projection/post_script"
 
       # Load a source gem only when its adapter needs it. Leave errors
