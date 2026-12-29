@@ -29,6 +29,10 @@ module Eikogram
                 else
                   document.resolve(ref)
                 end
+              # A resource-free page is written with /Resources <<>>. On
+              # editing it again, let the canvas inherit newly registered
+              # fonts and XObjects just as it would on a new page.
+              value.delete(:Resources) if value[:Resources] == {}
               Eikogram::Pdf::Content::Canvas.new(stream, document: document)
             end
           end

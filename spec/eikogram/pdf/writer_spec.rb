@@ -28,6 +28,22 @@ RSpec.describe Eikogram::Pdf::Writer do
     expect(Eikogram::Pdf.parse(second.string).pages.first.value[:Resources][:Font]).to include(font)
   end
 
+  it "resolves a new font only on the edited page after reopening two blank pages" do
+    2.times { doc.pages.add }
+    doc.write(io: io)
+    reopened = Eikogram::Pdf.parse(io.string)
+    canvas = reopened.pages.first.canvas
+    font = reopened.fonts.add("Helvetica")
+    canvas.text("Hi", at: [8, 8], font: font, size: 16)
+
+    second = StringIO.new
+    reopened.write(io: second)
+    result = Eikogram::Pdf.parse(second.string)
+    ref = result.pages.first.resources.dig(:Font, font)
+    expect(result.resolve(ref).value).to include(Type: :Font, Subtype: :Type1, BaseFont: :Helvetica)
+    expect(result.pages[1].resources).to eq({})
+  end
+
   it "writes a trailer with %%EOF" do
     described_class.write(doc, io)
     io.rewind

@@ -77,6 +77,17 @@ RSpec.describe "PDF viewer correctness" do
     end
   end
 
+  it "renders a font added after reopening a previously empty page" do
+    document.pages.add(width: 64, height: 48)
+    original = StringIO.new
+    document.write(io: original)
+    reopened = Eikogram::Pdf.parse(original.string)
+    font = reopened.fonts.add(StringIO.new(outlined_ttf_bytes))
+    reopened.pages.first.canvas.text("H", at: [8, 8], font: font, size: 40)
+
+    expect_rendering(reopened, "1037b28dcde35f6dc8aa2b2daf6c1897")
+  end
+
   it "clips a reusable Form XObject to its bounds at two scales" do
     form = document.create_form_xobject(name: "Stamp", bbox: [0, 0, 12, 8])
     form.canvas.rectangle(0, 0, 16, 8).fill
