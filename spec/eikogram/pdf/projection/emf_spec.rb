@@ -2,6 +2,7 @@
 
 require "spec_helper"
 require "eikogram-emf"
+require "eikogram/emf/emr/binary/font"
 
 RSpec.describe Pdfrb::Projection::Emf do
   def parse(name)
@@ -14,8 +15,8 @@ RSpec.describe Pdfrb::Projection::Emf do
     io.string
   end
 
-  # Copied verbatim from eikogram-emf's spec/fixtures/emf.
-  %w[test-023 test-027 test-152].each do |fixture|
+  # Copied verbatim from eikogram-emf's spec/fixtures/{emf,emf-color-text}.
+  %w[test-023 test-027 test-152 text-align].each do |fixture|
     it "projects #{fixture} to a deterministic, Lens-valid PDF" do
       bytes = pdf(described_class.new(parse(fixture)))
       expect(Eikogram::Pdf::Lens.validate(bytes).valid).to be(true)
@@ -27,6 +28,30 @@ RSpec.describe Pdfrb::Projection::Emf do
     let(:projection) { described_class.new(parse(name)) }
     let(:page) { Eikogram::Pdf.parse(pdf(projection)).pages.first }
     let(:content) { page.decoded_content }
+
+    context "with aligned ExtTextOutW runs" do
+      let(:name) { "text-align" }
+
+      it "draws upright Helvetica glyphs at their explicit advances" do
+        glyphs = content.scan(%r{^BT\n1 0 0 1 (\d+) 0 Tm\n/F1 20 Tf\n\((.)\) Tj\nET$})
+        expect(glyphs.map(&:last).join).to eq("L-topL-baseL-bottomC-topC-baseC-bottomR-topR-baseR-bottomupdate-cp")
+        expect(glyphs.last(9).map(&:first)).to eq(%w[0 11 22 33 44 55 0 11 22])
+        expect(projection.document.fonts["Helvetica"]).to eq(:F1)
+        expect(page.resources[:Font]).not_to be_nil
+        expect(projection.warnings.map(&:type_id).uniq).to eq([18, 54])
+      end
+
+      it "offsets left, centered and right origins for top, baseline and bottom and honors TA_UPDATECP" do
+        origins = content.scan(/^1 0 0 -1 ([\d.]+) ([\d.]+) cm$/).drop(1)
+        expected = [
+          %w[70 54.36], %w[70 110], %w[70 175.86],
+          %w[172.5 54.36], %w[167 110], %w[156 175.86],
+          %w[275 54.36], %w[264 110], %w[242 175.86],
+          %w[20 270], %w[86 270]
+        ]
+        expect(origins).to eq(expected)
+      end
+    end
 
     context "with a world-transformed polygon" do
       let(:name) { "test-023" }
@@ -101,6 +126,78 @@ RSpec.describe Pdfrb::Projection::Emf do
 
     def bracket(*wires)
       [records::BeginPath.new, *wires, records::EndPath.new]
+    end
+
+    describe "text" do
+      def wide_text(text)
+        bytes = text.encode("UTF-16LE").b
+        records::ExtTextOutW.new(i_type: 84, ptl_reference: points.first, n_chars: bytes.bytesize / 2,
+                                 off_string: 76, trailing: bytes)
+      end
+
+      def ansi_text(bytes)
+        records::ExtTextOutA.new(i_type: 83, ptl_reference: points.first, n_chars: bytes.bytesize,
+                                 off_string: 76, trailing: bytes.b)
+      end
+
+      def select_font(**attributes)
+        font = Eikogram::Emf::Emr::Binary::LogFont.new(height: -20, **attributes)
+        [records::CreateFontIndirectW.new(i_type: 82, ih_object: 1, body: font.to_binary_s),
+         records::SelectObject.new(i_type: 37, ih_object: 1)]
+      end
+
+      def expect_skipped(result, type)
+        expect(result.warnings).to eq([described_class::UnsupportedRecord.new(type, nil)])
+        expect(Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content).to eq(project)
+      end
+
+      [{ escapement: -450 }, { orientation: 900 }].each do |angles|
+        it "warns once without painting rotated text with #{angles}" do
+          expect_skipped(adapter(*select_font(**angles), wide_text("AB")), 84)
+        end
+      end
+
+      it "warns once without painting Symbol charset bytes as letters" do
+        expect_skipped(adapter(*select_font(char_set: 2), ansi_text("AB")), 83)
+      end
+
+      it "warns once and skips the entire run containing a non-WinAnsi glyph" do
+        expect_skipped(adapter(wide_text("AЖ")), 84)
+      end
+
+      it "warns once without painting text requested as path outlines" do
+        expect_skipped(adapter(*bracket(wide_text("AB")), records::FillPath.new), 84)
+      end
+
+      it "decodes ANSI with the selected charset and restores the font, alignment and color" do
+        result = adapter(records::SaveDc.new, *select_font(char_set: 204),
+                         records::SetTextAlign.new(text_align_mode: 24), records::SetTextColor.new(color: { blue: 255 }),
+                         ansi_text("\xC0"), ansi_text("\x88"), records::RestoreDc.new(saved_dc: -1), ansi_text("\xC0"))
+        # CP1251 0xC0 is Cyrillic, 0x88 is the euro. The default charset is CP1252.
+        expect(result.warnings).to eq([described_class::UnsupportedRecord.new(83, nil)])
+        stream = Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content
+        expect(stream.lines.grep(/ Tj$/)).to eq(["(\x80) Tj\n".b, "(\xC0) Tj\n".b])
+        expect(stream).to include("1 0 0 -1 10 20 cm\n0 0 1 rg\nBT", "1 0 0 -1 10 28.616 cm\n0 g\nBT")
+        expect(stream.lines.grep(/ Tf$/)).to eq(["/F1 20 Tf\n", "/F1 12 Tf\n"])
+      end
+
+      it "measures encoded WinAnsi widths when right-aligning text without Dx" do
+        stream = project(records::SetTextAlign.new(text_align_mode: 26), wide_text("é"))
+        expect(stream).to include("1 0 0 -1 #{10 - 6.672} 20 cm", "(\xE9) Tj".b)
+      end
+
+      it "moves TA_RIGHT | TA_UPDATECP by signed advances even across a skipped run" do
+        skipped = records::ExtTextOutW.new(i_type: 84, n_chars: 2, off_string: 76, off_dx: 80,
+                                           trailing: "AЖ".encode("UTF-16LE").b + [17, -3].pack("l<*"))
+        run = records::ExtTextOutA.new(i_type: 83, n_chars: 3, off_string: 76, off_dx: 80,
+                                       trailing: "ABC\0".b + [-3, 8, 5].pack("l<*"))
+        result = adapter(records::MoveToEx.new(origin: points.last), records::SetTextAlign.new(text_align_mode: 27),
+                         skipped, run, run)
+        expect(result.warnings).to eq([described_class::UnsupportedRecord.new(84, nil)])
+        stream = Eikogram::Pdf.parse(pdf(result)).pages.first.decoded_content
+        expect(stream.scan(/^1 0 0 -1 (\d+) 60 cm$/).flatten).to eq(%w[26 16])
+        expect(stream.scan(/^1 0 0 1 (-?\d+) 0 Tm$/).flatten).to eq(%w[0 -3 5 0 -3 5])
+      end
     end
 
     describe "path brackets" do
@@ -432,6 +529,7 @@ RSpec.describe Pdfrb::Projection::Emf do
 
     supported = %i[Eof SaveDc RestoreDc SetWorldTransform ModifyWorldTransform
                    SetMapMode SetWindowOrgEx SetWindowExtEx SetViewportOrgEx SetViewportExtEx
+                   CreateFontIndirectW SetTextAlign SetTextColor ExtTextOutA ExtTextOutW
                    SetPolyFillMode CreatePen ExtCreatePen CreateBrushIndirect SelectObject DeleteObject
                    Rectangle Polygon Polygon16 Polyline Polyline16 PolyBezier PolyBezier16
                    MoveToEx PolyBezierTo PolyBezierTo16 BeginPath EndPath CloseFigure AbortPath

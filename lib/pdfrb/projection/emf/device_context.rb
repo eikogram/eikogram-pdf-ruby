@@ -13,14 +13,17 @@ module Eikogram
           PS_GEOMETRIC = 0x10000
           Pen = Data.define(:color, :width, :style, :dash, :cosmetic)
           Brush = Data.define(:color)
+          Font = Data.define(:name, :size, :charset)
           DASHES = Ractor.make_shareable([[], [3, 1], [1, 1], [3, 1, 1, 1], [3, 1, 1, 1, 1, 1]])
 
-          attr_accessor :position, :rule
-          attr_reader :pen, :brush, :clips
+          attr_accessor :position, :rule, :align, :text_color
+          attr_reader :pen, :brush, :clips, :font
 
           def initialize
             @pen = Pen.new(0, 1, 0, [], true)
             @brush = Brush.new(1)
+            @font = Font.new("Helvetica", 12, 0)
+            @text_color = @align = 0
             @rule = :even_odd
             @clips = []
             @position = @window = @viewport = [0, 0]
@@ -32,6 +35,12 @@ module Eikogram
             objects = {}
             [1, 0.75, 0.5, 0.25, 0, nil].each_with_index { |color, i| objects[0x80000000 + i] = Brush.new(color) }
             [1, 0, nil].each_with_index { |color, i| objects[0x80000006 + i] = Pen.new(color, 1, 0, [], true) }
+            fixed = [10, 11, 16]
+            [10, 11, 12, 13, 14, 16, 17].each do |i|
+              charset = i == 10 ? 255 : 0 # OEM_FIXED_FONT uses the OEM code page.
+              name = fixed.include?(i) ? "Courier" : "Helvetica"
+              objects[0x80000000 + i] = Font.new(name, 12, charset)
+            end
             objects
           end
 
@@ -73,6 +82,7 @@ module Eikogram
             case object
             when Pen then @pen = object
             when Brush then @brush = object
+            when Font then @font = object
             end
           end
 
