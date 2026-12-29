@@ -43,6 +43,24 @@ RSpec.describe Eikogram::Pdf::Document::FormXObject do
     expect(xobjects.value).to eq(Logo: logo.stream.ref)
   end
 
+  it "registers a form and keeps fonts discovered before malformed content" do
+    doc.pages.add
+    output = StringIO.new
+    doc.write(io: output)
+    reopened = Eikogram::Pdf.parse(output.string)
+    page = reopened.pages.first
+    font = reopened.fonts.add("Helvetica")
+    content = "BT /#{font} 12 Tf (Hi) Tj ET\n["
+    reopened.resolve(page.value[:Contents]).stream = content
+
+    stamp = reopened.create_form_xobject(name: "Stamp")
+    stamp.register_on_page(page)
+
+    expect(page.resources[:XObject]).to include(Stamp: stamp.stream.ref)
+    expect(page.resources[:Font]).to include(font)
+    expect(page.decoded_content).to eq(content)
+  end
+
   it "round-trips through write + read" do
     form = doc.create_form_xobject(name: "Template", bbox: [0, 0, 200, 100])
     font = doc.fonts.add("Helvetica")

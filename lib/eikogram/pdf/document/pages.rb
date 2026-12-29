@@ -161,17 +161,7 @@ module Eikogram
           resources = page.resources || {}
           return resources if @registered_resources.empty? || resources != {}
 
-          used = {}
-          content = Content::Parser.parse(page.decoded_content, config: document.config)
-          content.each_invocation do |operator, operands|
-            category = RESOURCE_OPERATORS[operator.name]
-            next unless category
-
-            name = operands.first
-            ref = @registered_resources.dig(category, name)
-            (used[category] ||= {})[name] = ref if ref
-          end
-          used
+          used_resources(page)
         end
 
         # The page-tree root (Catalog /Pages), seeding an empty tree if
@@ -192,6 +182,24 @@ module Eikogram
         end
 
         private
+
+        def used_resources(page)
+          used = {}
+          content = Content::Parser.parse(page.decoded_content, config: document.config)
+          content.each_invocation do |operator, operands|
+            category = RESOURCE_OPERATORS[operator.name]
+            next unless category
+
+            name = operands.first
+            ref = @registered_resources.dig(category, name)
+            (used[category] ||= {})[name] = ref if ref
+          end
+          used
+        rescue Eikogram::Pdf::ParseError, Eikogram::Pdf::FilterError
+          # Discovery is optional. Keep names already seen and let the
+          # writer pass the original stream through unchanged.
+          used
+        end
 
         def walk(node, ancestors = Set.new, &block)
           added = ancestors.add?(node.object_id)
