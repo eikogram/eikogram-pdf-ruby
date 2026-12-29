@@ -5,6 +5,7 @@ module Eikogram
     # Adapters that draw a source model onto a PDF page.
     module Projection
       autoload :Base, "eikogram/pdf/projection/base"
+      autoload :Cgm, "eikogram/pdf/projection/cgm"
       autoload :Emf, "pdfrb/projection/emf"
       autoload :PostScript, "eikogram/pdf/projection/post_script"
 
