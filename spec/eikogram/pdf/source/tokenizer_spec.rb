@@ -69,6 +69,14 @@ RSpec.describe Eikogram::Pdf::Source::Tokenizer do
     end
   end
 
+  [")", "{", "}", "(trailing\\"].each do |source|
+    it "reports a lexical error for #{source.inspect}" do
+      tokenize(source) do |t|
+        expect { t.next_token }.to raise_error(Eikogram::Pdf::LexError)
+      end
+    end
+  end
+
   ["<zz>", "<00 z>", "<0z>"].each do |source|
     it "reports the offending byte's position for #{source.inspect}" do
       tokenize(source) do |t|

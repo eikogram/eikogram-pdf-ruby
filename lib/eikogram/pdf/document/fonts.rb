@@ -418,6 +418,8 @@ module Eikogram
         end
 
         def next_resource_name
+          @existing_names ||= document.pages.resource_names(:Font)
+          @next_id += 1 while @existing_names.include?(:"F#{@next_id}")
           sym = :"F#{@next_id}"
           @next_id += 1
           sym

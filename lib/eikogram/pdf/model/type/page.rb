@@ -16,8 +16,11 @@ module Eikogram
 
           # Returns a +Content::Canvas+ bound to this page's /Contents
           # stream. Auto-creates a Contents stream if the page has
-          # none. Memoised per page instance.
-          def canvas
+          # none. Pass create: false to inspect existing Canvas usage
+          # without creating a Canvas or changing /Contents.
+          def canvas(create: true)
+            return @canvas unless create
+
             @canvas ||= begin
               ref = value[:Contents]
               stream =

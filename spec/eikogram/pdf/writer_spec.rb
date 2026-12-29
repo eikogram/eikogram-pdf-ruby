@@ -7,6 +7,119 @@ RSpec.describe Eikogram::Pdf::Writer do
   let(:doc) { Eikogram::Pdf::Document.new }
   let(:io) { StringIO.new }
 
+  def round_trip(document)
+    output = StringIO.new
+    document.write(io: output)
+    Eikogram::Pdf.parse(output.string)
+  end
+
+  it "writes explicit empty resources without pinning them on the live page" do
+    page = doc.pages.add
+    expect(round_trip(doc).pages.first.value[:Resources]).to eq({})
+    expect(page.value).not_to have_key(:Resources)
+
+    font = doc.fonts.add("Helvetica")
+    page.canvas.text("Hi", at: [8, 8], font: font, size: 16)
+    expect(round_trip(doc).pages.first.value[:Resources][:Font]).to include(font)
+  end
+
+  context "when editing pages after a write" do
+    let(:reopened) do
+      doc.pages.add
+      doc.pages.add.canvas.rectangle(1, 2, 3, 4).fill
+      round_trip(doc)
+    end
+    let(:page) { reopened.pages.first }
+    let(:stream) { reopened.resolve(page.value[:Contents]) }
+
+    it "resolves a new Canvas font only on the edited page" do
+      canvas = page.canvas
+      font = reopened.fonts.add("Helvetica")
+      canvas.text("Hi", at: [8, 8], font: font, size: 16)
+
+      result = round_trip(reopened)
+      ref = result.pages.first.resources.fetch(:Font).fetch(font)
+      expect(result.resolve(ref).value).to include(BaseFont: :Helvetica)
+      expect(result.pages[1].resources).to eq({})
+      expect(reopened.pages[1].resources).to eq({})
+    end
+
+    it "binds only the font selected by raw content and leaves graphics alone" do
+      font = reopened.fonts.add("Helvetica")
+      other = reopened.fonts.add("Courier")
+      content = "BT /#{font} 12 Tf (/#{other} 20 Tf) Tj ET\n"
+      stream.stream = content
+
+      result = round_trip(reopened)
+      fonts = result.pages.first.resources.fetch(:Font)
+      expect(fonts.keys).to eq([font])
+      expect(result.resolve(fonts.fetch(font)).value).to include(BaseFont: :Helvetica)
+      expect(result.pages.first.decoded_content).to eq(content)
+      expect(result.pages[1].resources).to eq({})
+    end
+
+    it "retains local and inherited font bindings when registering another font" do
+      original = doc.fonts.add("Helvetica")
+      doc.pages.add.canvas.text("Hi", at: [8, 8], font: original, size: 16)
+      edited = round_trip(doc)
+      added = edited.fonts.add("Courier")
+      edited.pages.first.canvas.text("Bye", at: [8, 32], font: added, size: 16)
+
+      result = round_trip(edited)
+      fonts = result.pages.first.resources.fetch(:Font)
+      expect(result.resolve(fonts.fetch(original)).value).to include(BaseFont: :Helvetica)
+      expect(result.resolve(fonts.fetch(added)).value).to include(BaseFont: :Courier)
+    end
+
+    it "adds a font without modifying a shared indirect resource dictionary" do
+      original = doc.add({ Type: :Font, Subtype: :Type1, BaseFont: :Courier })
+      fonts = doc.add({ F1: original.ref })
+      resources = doc.add({ Font: fonts.ref })
+      doc.pages.pages_root[:Resources] = resources.ref
+      target = doc.pages.add
+      sibling = doc.pages.add
+      target[:Resources] = sibling[:Resources] = resources.ref
+      font = doc.fonts.add("Helvetica")
+      target.canvas.text("Hi", at: [8, 8], font: font, size: 16)
+
+      result = round_trip(doc)
+      expect(result.pages.first.resources[:Font]).to include(:F1, font)
+      expect(result.pages[1].resources).to eq(resources.ref)
+      expect(result.resolve(fonts.ref).value).to eq(F1: original.ref)
+      expect(resources.value).to eq(Font: fonts.ref)
+      expect(fonts.value).to eq(F1: original.ref)
+    end
+
+    it "binds a new tree XObject on a reopened page with raw Contents" do
+      logo = reopened.create_form_xobject(name: "Logo")
+      reopened.pages.attach_resource(:XObject, logo.name, logo.stream.ref)
+      stream.stream = "/Logo Do\n"
+      result = round_trip(reopened)
+      expect(result.pages.first.resources).to eq(XObject: { Logo: logo.stream.ref })
+      expect(result.pages[1].resources).to eq({})
+    end
+
+    ["BT (unterminated /F1 12 Tf\n", "/F1 )", "BT /F1 (trailing\\"].each do |content|
+      it "passes malformed content #{content.inspect} through byte-for-byte after registering a font" do
+        reopened.fonts.add("Helvetica")
+        stream.stream = content
+        result = round_trip(reopened)
+        expect(result.pages.first.resources).to eq({})
+        expect(result.resolve(result.pages.first.value[:Contents]).stream).to eq(content)
+      end
+    end
+
+    it "preserves the filter and encoded bytes when content cannot be decoded" do
+      reopened.fonts.add("Helvetica")
+      stream[:Filter] = :FlateDecode
+      stream.stream = "invalid compressed data"
+      result = round_trip(reopened)
+      written = result.resolve(result.pages.first.value[:Contents])
+      expect(written.value[:Filter]).to eq(:FlateDecode)
+      expect(written.stream).to eq("invalid compressed data")
+    end
+  end
+
   it "writes a valid PDF header" do
     described_class.write(doc, io)
     io.rewind

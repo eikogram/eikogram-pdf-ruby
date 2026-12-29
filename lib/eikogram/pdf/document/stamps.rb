@@ -23,8 +23,8 @@ module Eikogram
           ref = form_xobject.ref
 
           document.pages.each do |page|
-            register_xobject_in_resources(page, name, ref)
-            emit_do_operator(page, name, at)
+            document.pages.register_xobject(page, name, ref)
+            page.canvas.draw_form_xobject(name, at: at)
           end
           name
         end
@@ -33,36 +33,21 @@ module Eikogram
         def stamp_page(page, form_xobject, at: [0, 0])
           name = next_stamp_name
           ref = form_xobject.ref
-          register_xobject_in_resources(page, name, ref)
-          emit_do_operator(page, name, at)
+          document.pages.register_xobject(page, name, ref)
+          page.canvas.draw_form_xobject(name, at: at)
           name
         end
 
         private
 
         def next_stamp_name
+          @existing_names ||= document.pages.resource_names(:XObject)
           @stamp_counter ||= 0
-          @stamp_counter += 1
-          :"St#{@stamp_counter}"
-        end
-
-        def register_xobject_in_resources(page, name, ref)
-          resources = page.value[:Resources]
-          resources = page.value[:Resources] = {} unless resources.is_a?(Eikogram::Pdf::Model::Cos::Dictionary)
-          xobjects = resources.value[:XObject] || {}
-          xobjects[name] = ref
-          resources.value[:XObject] = xobjects
-        end
-
-        def emit_do_operator(page, name, at)
-          canvas = page.canvas
-          x, y = at
-          canvas.save_graphics_state
-          canvas.translate(x, y) if x != 0 || y != 0
-          canvas.emit_op(Eikogram::Pdf::Content::Operator::InvokeXObject, name)
-          canvas.restore_graphics_state
-        rescue StandardError
-          # Canvas may not be available on pages with no content stream yet.
+          loop do
+            @stamp_counter += 1
+            name = :"St#{@stamp_counter}"
+            return name unless @existing_names.include?(name)
+          end
         end
       end
     end

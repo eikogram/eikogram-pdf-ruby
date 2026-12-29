@@ -198,6 +198,7 @@ module Eikogram
         def read_string_escape
           b = advance_byte
           case b
+          when nil then -1 # let read_string report the unterminated literal
           when 110 then 10    # \n
           when 114 then 13    # \r
           when 116 then 9     # \t
@@ -306,6 +307,10 @@ module Eikogram
             advance_byte
             append_byte(bytes, b)
           end
+          # A stray closing parenthesis or brace cannot start a keyword.
+          # Emitting an empty token would leave the lexer at the same byte.
+          raise lex_error("unexpected token #{peek_byte.chr.inspect} at #{start_pos}") if bytes.empty?
+
           emit_keyword(bytes, start_pos)
         end
 
