@@ -16,6 +16,15 @@ jobs:
     uses: metanorma/ci/.github/workflows/generic-rake.yml@main
     with:
       cascade: false
+      before-setup-ruby: |
+        case "$RUNNER_OS" in
+          Linux)
+            sudo apt-get update
+            sudo apt-get install -y qpdf mupdf-tools
+            ;;
+          macOS) brew install qpdf mupdf ;;
+          Windows) choco install -y qpdf mupdf ;;
+        esac
     secrets:
       pat_token: ${{ secrets.EIKOGRAM_CI_PAT_TOKEN }}
 

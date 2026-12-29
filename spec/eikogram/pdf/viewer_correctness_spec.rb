@@ -1,0 +1,101 @@
+# frozen_string_literal: true
+
+require "spec_helper"
+require "open3"
+require "tmpdir"
+require_relative "../../support/synthetic_fonts"
+
+RSpec.describe "PDF viewer correctness" do
+  include SyntheticFonts
+
+  let(:document) { Eikogram::Pdf::Document.new }
+  let(:page) { document.pages.add(width: 64, height: 48) }
+
+  def capture_tool(tool, *args)
+    override = ENV.fetch("#{tool.upcase}_BIN", nil)
+    Open3.capture2e(override || tool, *args)
+  rescue Errno::ENOENT
+    raise if ENV["CI"] || override
+
+    local = File.expand_path("../../../tmp/scratch/bin/#{tool}", __dir__)
+    raise unless File.executable?(local)
+
+    Open3.capture2e(local, *args)
+  end
+
+  def run_tool(tool, *args)
+    output, status = capture_tool(tool, *args)
+    expect(status).to be_success, "#{tool} exited with #{status.exitstatus}\n#{output}"
+    output
+  end
+
+  # MuPDF's -s 5 hashes the rendered RGB samples before PNG compression.
+  # At 72 dpi each point is one pixel. Integer edges, no antialiasing and
+  # no ICC transforms keep the expected pixels independent of the host.
+  def expect_rendering(doc, checksum)
+    Dir.mktmpdir do |dir|
+      pdf = File.join(dir, "page.pdf")
+      png = File.join(dir, "page.png")
+      doc.write(pdf)
+      run_tool("qpdf", "--check", pdf)
+      report = run_tool("mutool", "draw", "-N", "-A", "0", "-r", "72",
+                        "-c", "rgb", "-s", "5", "-o", png, pdf)
+      expect(report).not_to match(/\b(?:warning|error|repair(?:ing|ed)?)\b/i)
+      expect(report.scan(/\b[0-9a-f]{32}\b/)).to eq([checksum])
+      expect(File.binread(png, 24)).to eq("\x89PNG\r\n\x1a\n".b + [13, "IHDR", 64, 48].pack("Na4NN"))
+      yield pdf if block_given?
+    end
+  end
+
+  # Path-only pages still need /Resources. No font or XObject registration
+  # creates the dictionary for these fixtures.
+  it "renders a raw content stream through the classic writer" do
+    page[:Resources] = {}
+    document.resolve(page.value[:Contents]).stream = "4 6 16 10 re f\n"
+    expect_rendering(document, "439058e504ae43bf0f8c2b24f526ef14")
+  end
+
+  it "renders the same pixels with packed objects and an xref stream" do
+    document.version = "1.5"
+    document.config["writer.use_xref_stream"] = true
+    document.config["writer.pack_object_streams"] = true
+    page[:Resources] = {}
+    document.resolve(page.value[:Contents]).stream = "4 6 16 10 re f\n"
+    expect_rendering(document, "439058e504ae43bf0f8c2b24f526ef14")
+  end
+
+  it "paints overlapping red and blue Canvas paths in order" do
+    page[:Resources] = {}
+    canvas = page.canvas
+    canvas.fill_color([:rgb, 1, 0, 0]).rectangle(8, 8, 32, 24).fill
+    canvas.fill_color([:rgb, 0, 0, 1]).rectangle(24, 16, 32, 24).fill
+    expect_rendering(document, "a85b97089f444024a6c4df8df6e0808f")
+  end
+
+  it "renders the embedded subset's H with two 4 by 28 stems and a 12 by 4 crossbar" do
+    font = document.fonts.add(StringIO.new(outlined_ttf_bytes))
+    page.canvas.text("H", at: [8, 8], font: font, size: 40)
+    expect_rendering(document, "1037b28dcde35f6dc8aa2b2daf6c1897") do |pdf|
+      streams = Eikogram::Pdf.parse(File.binread(pdf)).each_indirect_of(Eikogram::Pdf::Model::Cos::Stream)
+      subset = streams.find { |stream| stream.value[:Length1] }
+      expect(Eikogram::Pdf::Font::TrueType::File.new(subset.decoded_stream).num_glyphs).to eq(2)
+    end
+  end
+
+  it "clips a reusable Form XObject to its bounds at two scales" do
+    form = document.create_form_xobject(name: "Stamp", bbox: [0, 0, 12, 8])
+    form.canvas.rectangle(0, 0, 16, 8).fill
+    form.finalize!
+    form.register_on_page(page)
+    page.canvas.draw_form_xobject(form.name, at: [6, 8])
+    page.canvas.draw_form_xobject(form.name, matrix: [2, 0, 0, 2, 32, 24])
+    expect_rendering(document, "ee5d84a92cc693fcaf64c4ac11fc369b")
+  end
+
+  it "projects a 20 by 12 rectangle six pixels from the left and eight from the top" do
+    projection = Eikogram::Pdf::Projection::Base.new(bbox: [-4, 6, 28, 30], scale: 2)
+    projection.document.pages.first[:Resources] = {}
+    projection.canvas.rectangle(-1, 10, 10, 6).fill
+    expect_rendering(projection.document, "678214b919ad992e2b23351fefc79e48")
+  end
+end
