@@ -32,6 +32,24 @@ jobs:
       - name: Run tests
         run: bundle exec rake
 
+  render:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+      - name: Install MuPDF
+        run: brew install mupdf
+      - name: Compare rendered pages
+        run: bundle exec rake render:check
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: render-diffs
+          path: tmp/render/
+
   verapdf:
     runs-on: macos-latest
     steps:

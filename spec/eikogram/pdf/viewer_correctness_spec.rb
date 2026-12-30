@@ -3,7 +3,7 @@
 require "spec_helper"
 require "open3"
 require "tmpdir"
-require_relative "../../support/synthetic_fonts"
+require_relative "../../support/render_fixtures"
 
 RSpec.describe "PDF viewer correctness" do
   include SyntheticFonts
@@ -76,15 +76,12 @@ RSpec.describe "PDF viewer correctness" do
   end
 
   it "paints overlapping red and blue Canvas paths in order" do
-    canvas = page.canvas
-    canvas.fill_color([:rgb, 1, 0, 0]).rectangle(8, 8, 32, 24).fill
-    canvas.fill_color([:rgb, 0, 0, 1]).rectangle(24, 16, 32, 24).fill
+    RenderFixtures.paths(page.canvas)
     expect_rendering(document, "a85b97089f444024a6c4df8df6e0808f")
   end
 
   it "renders the embedded subset's H with two 4 by 28 stems and a 12 by 4 crossbar" do
-    font = document.fonts.add(StringIO.new(outlined_ttf_bytes))
-    page.canvas.text("H", at: [8, 8], font: font, size: 40)
+    RenderFixtures.text(page)
     expect_rendering(document, "1037b28dcde35f6dc8aa2b2daf6c1897") do |pdf|
       streams = Eikogram::Pdf.parse(File.binread(pdf)).each_indirect_of(Eikogram::Pdf::Model::Cos::Stream)
       subset = streams.find { |stream| stream.value[:Length1] }
