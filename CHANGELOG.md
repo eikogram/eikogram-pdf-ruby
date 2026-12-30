@@ -6,6 +6,14 @@ All notable changes to the eikogram-pdf gem will be documented in this file.
 
 ### Added
 
+* The PDF conformance lens folded in from the retired `eikogram-pdf-conform`
+  gem as `Eikogram::Pdf::Conform`, running on the existing
+  `Eikogram::Pdf::Conformance` rule sets: `Eikogram::Pdf.validate(input,
+  profile:, level:, timestamp:)` and `Eikogram::Pdf.validate_file(path,
+  profile:, level:, timestamp:)` return a `LensCore::Report` for the PDF/A,
+  PDF/X, PDF/UA, PDF/VT, PDF 2.0 AF, PAdES, LTV, Tagged PDF and structure
+  element profiles (and the PDF/A-4, PDF/UA-2 and PDF/UA tagging deep
+  checks). `lens_core` is now a runtime dependency.
 * `Eikogram::Pdf::Context` and `Eikogram::Pdf.context`: the Context
   architecture for Ractor safety. Global read-only content (the Adobe Glyph
   List, the configuration defaults, the published registry tables) is built

@@ -45,6 +45,9 @@ module Eikogram
     autoload :Conformance, "eikogram/pdf/conformance"
     autoload :Validator, "eikogram/pdf/validator"
     autoload :Lens, "eikogram/pdf/lens"
+    # The embedded PDF conformance lens (PDF/A, PDF/X, PDF/UA, ... profiles
+    # rendered as lens_core diagnostics v1).
+    autoload :Conform, "eikogram/pdf/conform"
     autoload :XMP, "eikogram/pdf/xmp"
     autoload :Destination, "eikogram/pdf/destination"
     autoload :Linearization, "eikogram/pdf/linearization"
@@ -76,6 +79,24 @@ module Eikogram
       def parse(io, **)
         io = StringIO.new(io.b) if io.is_a?(String)
         Document.new(io: io, **)
+      end
+
+      # Validate a PDF document against a conformance profile, returning a
+      # LensCore::Report (see Eikogram::Pdf::Conform). +input+ is an
+      # Eikogram::Pdf::Document, a Pathname, or PDF bytes; +profile+ names
+      # the profile family and +level+ selects the level within a family
+      # that has levels. +timestamp+ is caller-supplied and never defaulted.
+      def validate(input, profile:, level: nil, timestamp: nil)
+        Conform.validate(input, profile: profile, level: level,
+                                timestamp: timestamp)
+      end
+
+      # Validate the PDF file at +path+ (a String or a Pathname) against a
+      # conformance profile, returning a LensCore::Report. Takes the same
+      # arguments as +validate+.
+      def validate_file(path, profile:, level: nil, timestamp: nil)
+        Conform.validate_file(path, profile: profile, level: level,
+                                    timestamp: timestamp)
       end
     end
 

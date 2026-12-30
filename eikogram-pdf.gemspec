@@ -42,6 +42,7 @@ Gem::Specification.new do |spec|
   spec.require_paths = ["lib"]
 
   spec.add_dependency "benchmark", "~> 0.4"
+  spec.add_dependency "lens_core", "~> 0.1"
   spec.add_dependency "logger", "~> 1.6"
   spec.add_dependency "rexml", "~> 3.3"
   spec.add_dependency "thor"

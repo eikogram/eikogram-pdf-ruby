@@ -1,0 +1,238 @@
+{
+  "definitions": {
+    "fixture_pass_percent": "Percentage of the profile's validation fixtures under spec/fixtures/conform/profiles that receive the expected verdict: a valid fixture validates with no errors, an invalid fixture validates with at least one error. Null when the profile ships no fixture corpus.",
+    "profile": "The profile family and, where the family has levels, the level dispatched by Eikogram::Pdf.validate (family/level); a family without levels is named alone.",
+    "registered_percent": "Percentage of the profile's declared requirement rules backed by a shipped check: every rule in a profile rule set carries a callable check, and every structure_elements rule id is raised by a branch of its validator.",
+    "rules": "Declared requirement rules of the profile: the distinct rule ids registered in the rule set the profile validates with (structure_elements: the distinct rule ids the shipped validator raises)."
+  },
+  "generated_by": "script/conformance_metrics.rb",
+  "profiles": [
+    {
+      "description": "LTV",
+      "fixtures": null,
+      "profile": "ltv",
+      "registered": 4,
+      "registered_percent": 100.0,
+      "rules": 4,
+      "specification": "https://www.etsi.org/deliver/etsi_en/319100_319199/31914201/"
+    },
+    {
+      "description": "PAdES-B-B (B-B)",
+      "fixtures": null,
+      "profile": "pades/B-B",
+      "registered": 2,
+      "registered_percent": 100.0,
+      "rules": 2,
+      "specification": "https://www.etsi.org/deliver/etsi_en/319100_319199/31914201/"
+    },
+    {
+      "description": "PAdES-B-LT (B-LT)",
+      "fixtures": null,
+      "profile": "pades/B-LT",
+      "registered": 4,
+      "registered_percent": 100.0,
+      "rules": 4,
+      "specification": "https://www.etsi.org/deliver/etsi_en/319100_319199/31914201/"
+    },
+    {
+      "description": "PAdES-B-LTA (B-LTA)",
+      "fixtures": null,
+      "profile": "pades/B-LTA",
+      "registered": 5,
+      "registered_percent": 100.0,
+      "rules": 5,
+      "specification": "https://www.etsi.org/deliver/etsi_en/319100_319199/31914201/"
+    },
+    {
+      "description": "PAdES-B-T (B-T)",
+      "fixtures": null,
+      "profile": "pades/B-T",
+      "registered": 3,
+      "registered_percent": 100.0,
+      "rules": 3,
+      "specification": "https://www.etsi.org/deliver/etsi_en/319100_319199/31914201/"
+    },
+    {
+      "description": "PDF 2.0 AF",
+      "fixtures": null,
+      "profile": "pdf_2_af",
+      "registered": 4,
+      "registered_percent": 100.0,
+      "rules": 4,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:32000"
+    },
+    {
+      "description": "PDF/A-1 (a1a)",
+      "fixtures": null,
+      "profile": "pdf_a/a1a",
+      "registered": 14,
+      "registered_percent": 100.0,
+      "rules": 14,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:19005"
+    },
+    {
+      "description": "PDF/A-1 (a1b)",
+      "fixtures": null,
+      "profile": "pdf_a/a1b",
+      "registered": 14,
+      "registered_percent": 100.0,
+      "rules": 14,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:19005"
+    },
+    {
+      "description": "PDF/A-2 (a2a)",
+      "fixtures": null,
+      "profile": "pdf_a/a2a",
+      "registered": 13,
+      "registered_percent": 100.0,
+      "rules": 13,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:19005"
+    },
+    {
+      "description": "PDF/A-2 (a2b)",
+      "fixtures": null,
+      "profile": "pdf_a/a2b",
+      "registered": 13,
+      "registered_percent": 100.0,
+      "rules": 13,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:19005"
+    },
+    {
+      "description": "PDF/A-3 (a3a)",
+      "fixtures": null,
+      "profile": "pdf_a/a3a",
+      "registered": 10,
+      "registered_percent": 100.0,
+      "rules": 10,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:19005"
+    },
+    {
+      "description": "PDF/A-3 (a3b)",
+      "fixtures": null,
+      "profile": "pdf_a/a3b",
+      "registered": 10,
+      "registered_percent": 100.0,
+      "rules": 10,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:19005"
+    },
+    {
+      "description": "PDF/A-4 (a4)",
+      "fixtures": null,
+      "profile": "pdf_a/a4",
+      "registered": 15,
+      "registered_percent": 100.0,
+      "rules": 15,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:19005"
+    },
+    {
+      "description": "PDF/A-4-deep",
+      "fixtures": null,
+      "profile": "pdf_a4_deep",
+      "registered": 3,
+      "registered_percent": 100.0,
+      "rules": 3,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:19005"
+    },
+    {
+      "description": "PDF/UA-1",
+      "fixtures": null,
+      "profile": "pdf_ua",
+      "registered": 11,
+      "registered_percent": 100.0,
+      "rules": 11,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:14289"
+    },
+    {
+      "description": "PDF/UA-2-deep",
+      "fixtures": null,
+      "profile": "pdf_ua2_deep",
+      "registered": 3,
+      "registered_percent": 100.0,
+      "rules": 3,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:14289"
+    },
+    {
+      "description": "PDF/UA-tagging-deep",
+      "fixtures": null,
+      "profile": "pdf_ua_tagging_deep",
+      "registered": 4,
+      "registered_percent": 100.0,
+      "rules": 4,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:14289"
+    },
+    {
+      "description": "PDF/VT-1 (vt1)",
+      "fixtures": null,
+      "profile": "pdf_vt/vt1",
+      "registered": 4,
+      "registered_percent": 100.0,
+      "rules": 4,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:16612"
+    },
+    {
+      "description": "PDF/VT-2 (vt2)",
+      "fixtures": null,
+      "profile": "pdf_vt/vt2",
+      "registered": 5,
+      "registered_percent": 100.0,
+      "rules": 5,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:16612"
+    },
+    {
+      "description": "PDF/X-1a (x1a)",
+      "fixtures": null,
+      "profile": "pdf_x/x1a",
+      "registered": 7,
+      "registered_percent": 100.0,
+      "rules": 7,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:15930"
+    },
+    {
+      "description": "PDF/X-3 (x3)",
+      "fixtures": null,
+      "profile": "pdf_x/x3",
+      "registered": 6,
+      "registered_percent": 100.0,
+      "rules": 6,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:15930"
+    },
+    {
+      "description": "PDF/X-4 (x4)",
+      "fixtures": null,
+      "profile": "pdf_x/x4",
+      "registered": 6,
+      "registered_percent": 100.0,
+      "rules": 6,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:15930"
+    },
+    {
+      "description": "PDF/X-6 (x6)",
+      "fixtures": null,
+      "profile": "pdf_x/x6",
+      "registered": 8,
+      "registered_percent": 100.0,
+      "rules": 8,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:15930"
+    },
+    {
+      "description": "Structure elements",
+      "fixtures": null,
+      "profile": "structure_elements",
+      "registered": 3,
+      "registered_percent": 100.0,
+      "rules": 3,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:32000"
+    },
+    {
+      "description": "TaggedPDF",
+      "fixtures": null,
+      "profile": "tagged_pdf",
+      "registered": 5,
+      "registered_percent": 100.0,
+      "rules": 5,
+      "specification": "https://www.iso.org/obp/ui/#iso:std:iso:32000"
+    }
+  ],
+  "schema": 1,
+  "source": "https://github.com/eikogram/eikogram-pdf-ruby"
+}
