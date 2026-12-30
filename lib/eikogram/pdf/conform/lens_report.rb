@@ -12,9 +12,8 @@ module Eikogram
     module Conform
       # Adapts the internal validation result to LensCore diagnostics v1.
       module LensReport
-        # The report keeps the producer identity of the lens as first
-        # shipped, so reports do not change when it moved into eikogram-pdf.
-        PRODUCER = "eikogram-pdf-conform"
+        # The name of the producing gem, as the report's producer carries it.
+        PRODUCER = "eikogram-pdf"
         REQUIREMENT_PREFIX = "pdf."
 
         class << self
@@ -22,7 +21,7 @@ module Eikogram
             citations = LensCitations.profile(validation_result.profile)
             LensCore::Report.new(
               producer: LensCore::Producer.new(
-                name: PRODUCER, version: VERSION,
+                name: PRODUCER, version: Eikogram::Pdf::VERSION,
               ),
               profile: LensCore::Profile.new(
                 id: profile_id(validation_result.profile), citations: citations,

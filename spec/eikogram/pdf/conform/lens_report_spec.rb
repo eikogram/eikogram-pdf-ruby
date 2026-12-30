@@ -15,8 +15,8 @@ RSpec.describe Eikogram::Pdf::Conform do
 
       expect(report).to be_a(LensCore::Report)
       expect(report.valid).to be(false)
-      expect(report.producer.name).to eq("eikogram-pdf-conform")
-      expect(report.producer.version).to eq(described_class::VERSION)
+      expect(report.producer.name).to eq("eikogram-pdf")
+      expect(report.producer.version).to eq(Eikogram::Pdf::VERSION)
       expect(report.profile.id).to eq("pdf-a-2")
       expect(report.profile.citations.first.uri).to eq("https://www.iso.org/obp/ui/#iso:std:iso:19005")
     end
@@ -74,9 +74,8 @@ RSpec.describe Eikogram::Pdf::Conform do
       expect(parsed.to_h).to eq(report.to_h)
     end
 
-    it "keeps the producer identity of the lens as first shipped" do
-      expect(described_class::LensReport::PRODUCER).to eq("eikogram-pdf-conform")
-      expect(described_class::VERSION).to eq("0.1.0")
+    it "reports the base gem as the producer" do
+      expect(described_class::LensReport::PRODUCER).to eq("eikogram-pdf")
     end
   end
 
