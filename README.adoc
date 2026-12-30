@@ -62,6 +62,29 @@ conformance validation, linearization, encryption, CLI) lives in
 link:docs/USAGE.md[docs/USAGE.md] — every snippet there is executed
 by the test suite.
 
+== Conformance lens
+
+`Eikogram::Pdf.validate` and `Eikogram::Pdf.validate_file` validate a
+document against the PDF conformance profiles (PDF/A, PDF/X, PDF/UA,
+PDF/VT, PDF 2.0 AF, PAdES, LTV, Tagged PDF and structure elements) over
+the `Eikogram::Pdf::Conformance` rule sets and return a lens_core
+diagnostics v1 report.
+
+[source,ruby]
+----
+require "eikogram/pdf"
+
+report = Eikogram::Pdf.validate_file("archival.pdf", profile: :pdf_a, level: :a2b)
+report.valid                   # => false
+report.profile.id              # => "pdf-a-2"
+report.diagnostics.first.kind  # => "6.1-2"
+report.diagnostics.first.requirement_id # => "pdf.6.1-2"
+----
+
+`validate` takes a parsed `Eikogram::Pdf::Document`, a `Pathname`, or PDF
+bytes; `validate_file` takes a file path. The profile rule sets stay
+callable directly through `Eikogram::Pdf::Conformance`.
+
 == Architecture
 
 [cols="1,4", options="header"]
