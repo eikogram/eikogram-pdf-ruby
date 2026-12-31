@@ -442,6 +442,69 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
     end
   end
 
+  context "with roll before a drawing operator" do
+    let(:source) { "20 30 50 60 4 2 roll rectfill" }
+
+    it "swaps the rectangle's origin and dimensions" do
+      expect(content).to eq("50 60 20 30 re\nf\n")
+      expect(projection.warnings).to be_empty
+    end
+
+    context "with translation operands" do
+      let(:source) { "50 10 2 1 roll translate 0 0 20 20 rectfill" }
+
+      it "translates the square using the reordered coordinates" do
+        expect(content).to eq("1 0 0 1 10 50 cm\n0 0 20 20 re\nf\n")
+        expect(projection.warnings).to be_empty
+      end
+    end
+
+    context "with colour components" do
+      let(:source) { "1 0 0 3 1 roll setrgbcolor 0 0 20 20 rectfill" }
+
+      it "rotates the red component into the green position" do
+        expect(content).to eq("0 1 0 rg\n0 1 0 RG\n0 0 20 20 re\nf\n")
+        expect(projection.warnings).to be_empty
+      end
+    end
+
+    context "with a computed count and a negative shift" do
+      let(:source) { "10 20 30 40 1 2 add -4 roll rectfill" }
+
+      it "rotates only the top three values and wraps the shift" do
+        expect(content).to eq("10 30 40 20 re\nf\n")
+        expect(projection.warnings).to be_empty
+      end
+    end
+
+    context "when the count exceeds the available operands" do
+      let(:source) { "50 10 3 1 roll translate 0 0 20 20 rectfill" }
+
+      it "warns instead of translating with the original values" do
+        expect(content).to eq("0 0 20 20 re\nf\n")
+        expect(projection.warnings.map(&:operator)).to eq(%w[roll translate])
+      end
+    end
+  end
+
+  context "with unknown procedure results from forall" do
+    let(:source) { "10 20 [50 60] { } forall translate 0 0 20 20 rectfill" }
+
+    it "skips the dependent translation and paints with fresh operands" do
+      expect(content).to eq("0 0 20 20 re\nf\n")
+      expect(projection.warnings.map(&:operator)).to eq(%w[forall translate])
+    end
+
+    context "with a saved state underneath the operands" do
+      let(:source) { "save 2 2 scale 10 20 [50 60] { } forall translate restore 0 0 20 20 rectfill" }
+
+      it "prevents the skipped translation from consuming the save" do
+        expect(content).to eq("q\n2 0 0 2 0 0 cm\nQ\n0 0 20 20 re\nf\n")
+        expect(projection.warnings.map(&:operator)).to eq(%w[forall translate])
+      end
+    end
+  end
+
   context "with arithmetic operands" do
     let(:source) do
       <<~PS

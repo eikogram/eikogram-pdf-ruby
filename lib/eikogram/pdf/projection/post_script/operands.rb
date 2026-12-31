@@ -54,7 +54,7 @@ module Eikogram
           # and unconsumed arguments can hide a save or currentmatrix result.
           # Only recover at a restoration operator, never for ordinary operands.
           def prepare_restore(type)
-            return unless peek == :unsupported
+            return unless %i[unsupported unknown_depth].include?(peek)
 
             index = @values.rindex { |value| saved_value?(value) }
             @values.slice!((index + 1)..) if index && matrix_contents(@values[index]).is_a?(type)
@@ -67,10 +67,12 @@ module Eikogram
             if op.keyword == "clear"
               @values.clear
             elsif op.class.consumes
-              @values.pop(op.class.consumes)
+              op.class.consumes.times { pop }
+              # The procedure can consume or produce any number of operands.
+              invalidate_stack if op.keyword == "forall"
             else
               # Variable arity: discard uncertain arguments up to a save.
-              @values.pop until @values.empty? || saved_value?(peek)
+              discard_arguments
             end
             op.class.produces.to_i.times { @values << :unsupported }
           end
@@ -81,13 +83,14 @@ module Eikogram
             @invalid = false
             if (effect = STACK_EFFECTS[op.keyword])
               inputs, outputs = effect
-              @values.pop(inputs)
+              inputs.times { pop }
               outputs.times { push(:unsupported) }
               return nil
             end
 
             case op.visit_name
             when "add", "sub", "mul", "div" then calculate(op.keyword)
+            when "roll" then roll
             when "def" then define_value
             when "unknown" then result(@names[op.keyword] || :unsupported)
             when *CONSUMERS
@@ -107,7 +110,7 @@ module Eikogram
           # Stack interface used by Model::Operator.from_operands. Finish
           # consuming the whole operator even if one operand is unresolved.
           def pop
-            value = @values.pop
+            value = @values.pop unless peek == :unknown_depth
             value = nil if value == :unsupported
             @invalid = true if value.nil?
             value
@@ -127,6 +130,35 @@ module Eikogram
           end
 
           private
+
+          def discard_arguments
+            @values.pop until @values.empty? || saved_value?(peek)
+          end
+
+          # Keep saves available to restore and setmatrix, but do not let a
+          # dependent operator read past an unknown number of results.
+          def invalidate_stack
+            @postfix = true
+            discard_arguments
+            @values << :unknown_depth unless @values.empty?
+            nil
+          end
+
+          def roll
+            positions = pop_number
+            count = pop_number
+            return invalidate_stack if @invalid || !count.between?(0, @values.size)
+            return invalidate_stack unless count == count.to_i && positions == positions.to_i
+            return :consumed if count.zero?
+
+            count = count.to_i
+            operands = @values.last(count)
+            return invalidate_stack if operands.include?(:unknown_depth)
+
+            # PostScript rolls towards the top, Ruby rotates towards the front.
+            @values[-count, count] = operands.rotate!(-positions.to_i % count)
+            :consumed
+          end
 
           def saved_value?(value)
             value.is_a?(State) || matrix_contents(value).is_a?(Model::Matrix)
