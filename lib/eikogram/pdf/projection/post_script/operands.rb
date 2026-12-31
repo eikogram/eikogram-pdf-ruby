@@ -16,10 +16,16 @@ module Eikogram
             setlinewidth setlinecap setlinejoin setmiterlimit setdash
             findfont scalefont setfont show
           ].freeze
-          # The parser treats setflat as an unknown name and registers
-          # sethsbcolor with zero inputs. Both setters leave no result.
-          SETTER_INPUTS = { "setflat" => 1, "sethsbcolor" => 3 }.freeze
-          private_constant :CONSUMERS, :SETTER_INPUTS
+          # [inputs, outputs] for unsupported operators whose stack effects
+          # the parser leaves unspecified. Both coordinates need a slot so
+          # a following pop pop cannot discard a saved state or matrix.
+          STACK_EFFECTS = Ractor.make_shareable({
+            "setflat" => [1, 0],
+            "sethsbcolor" => [3, 0],
+            "currentpoint" => [0, 2],
+            "stringwidth" => [1, 2],
+          })
+          private_constant :CONSUMERS, :STACK_EFFECTS
 
           attr_reader :names
 
@@ -37,6 +43,16 @@ module Eikogram
             @values << [name, scale]
           end
 
+          # An unknown name may be a procedure or a setter, so its placeholder
+          # and unconsumed arguments can hide a save or currentmatrix result.
+          # Only recover at a restoration operator, never for ordinary operands.
+          def prepare_restore(type)
+            return unless peek == :unsupported
+
+            index = @values.rindex { |value| saved_value?(value) }
+            @values.slice!((index + 1)..) if index && @values[index].is_a?(type)
+          end
+
           # A setter can consume operands without producing any. Keep the
           # saved state or matrix underneath its arguments for later use.
           def invalidate(op)
@@ -47,24 +63,26 @@ module Eikogram
               @values.pop(op.class.consumes)
             else
               # Variable arity: discard uncertain arguments up to a save.
-              @values.pop until @values.empty? || peek.is_a?(State) || peek.is_a?(Model::Matrix)
+              @values.pop until @values.empty? || saved_value?(peek)
             end
-            op.class.produces.to_i.times { @values << nil }
+            op.class.produces.to_i.times { @values << :unsupported }
           end
 
           # Return a drawing operator, :consumed for an intermediate step,
           # or nil when the operator must be reported and skipped.
           def resolve(op)
             @invalid = false
-            if (count = SETTER_INPUTS[op.keyword])
-              @values.pop(count)
+            if (effect = STACK_EFFECTS[op.keyword])
+              inputs, outputs = effect
+              @values.pop(inputs)
+              outputs.times { push(:unsupported) }
               return nil
             end
 
             case op.visit_name
             when "add", "sub", "mul", "div" then calculate(op.keyword)
             when "def" then define_value
-            when "unknown" then result(@names[op.keyword])
+            when "unknown" then result(@names[op.keyword] || :unsupported)
             when *CONSUMERS
               # A hand-built body can contain just the populated operators.
               # Only font selection still has a result to pass along then.
@@ -83,6 +101,7 @@ module Eikogram
           # consuming the whole operator even if one operand is unresolved.
           def pop
             value = @values.pop
+            value = nil if value == :unsupported
             @invalid = true if value.nil?
             value
           end
@@ -102,10 +121,14 @@ module Eikogram
 
           private
 
+          def saved_value?(value)
+            value.is_a?(State) || value.is_a?(Model::Matrix)
+          end
+
           def define_value
             value = pop
             value = value.value if value.is_a?(Literals::Number)
-            value = nil unless value.is_a?(State) || value.is_a?(Model::Matrix) || (value.is_a?(Numeric) && value.finite?)
+            value = nil unless saved_value?(value) || (value.is_a?(Numeric) && value.finite?)
             key = pop
             return unless key.is_a?(Literals::Name) && key.literal?
 
@@ -131,7 +154,7 @@ module Eikogram
           # cannot accidentally use a different operand from below it.
           def result(value)
             push(value)
-            :consumed if value
+            :consumed if value && value != :unsupported
           end
         end
       end

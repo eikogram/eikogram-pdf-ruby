@@ -50,6 +50,7 @@ module Eikogram
           case op.keyword
           when "save" then return @operands.push(save_state(@operands.names.dup))
           when "restore" then return restore_saved_state(op, index)
+          when "setmatrix" then @operands.prepare_restore(Model::Matrix)
           end
 
           resolved = @operands.resolve(op)
@@ -118,6 +119,7 @@ module Eikogram
         end
 
         def restore_saved_state(op, index)
+          @operands.prepare_restore(State)
           saved = @operands.pop
           depth = @states.rindex { |state| state.equal?(saved) }
           return unsupported(op, index) unless depth

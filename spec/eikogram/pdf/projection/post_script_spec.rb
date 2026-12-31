@@ -153,6 +153,28 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
   end
 
   context "with unsupported operators above a save object" do
+    {
+      "initclip" => %w[initclip],
+      "erasepage" => %w[erasepage],
+      "myproc" => %w[myproc],
+      "false setpacking" => %w[false setpacking],
+      "currentpacking" => %w[currentpacking],
+      "false setglobal" => %w[false setglobal],
+      "countdictstack" => %w[countdictstack],
+      "mark 10 cleartomark" => %w[mark cleartomark],
+      "(label) false charpath" => %w[false charpath],
+      "0 0 moveto currentpoint pop pop" => %w[currentpoint pop pop],
+      "(label) stringwidth pop pop" => %w[stringwidth pop pop],
+      "<< /PageSize [100 100] >> setpagedevice" => %w[setpagedevice],
+    }.each do |operators, warnings|
+      it "restores the coordinates after #{operators}" do
+        source = "save 50 50 translate #{operators} restore 0 0 10 10 rectfill"
+        adapter = described_class.new(Eikogram::Ps.parse(source))
+        expect(adapter.document.pages.first.decoded_content).to eq("q\n1 0 0 1 50 50 cm\nQ\n0 0 10 10 re\nf\n")
+        expect(adapter.warnings.map(&:operator)).to eq(warnings)
+      end
+    end
+
     let(:source) do
       "save 50 50 translate 1 setflat 0 0 20 20 rectfill restore 0 0 10 10 rectfill"
     end
@@ -223,6 +245,46 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
         f
       CONTENT
       expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with an unknown operator above a saved matrix" do
+    let(:source) { "matrix currentmatrix 50 50 translate initclip setmatrix 0 0 10 10 rectfill" }
+
+    it "resets the matrix before painting and still reports the unknown operator" do
+      expect(content).to eq("1 0 0 1 50 50 cm\n1 0 0 1 -50 -50 cm\n0 0 10 10 re\nf\n")
+      expect(projection.warnings.map(&:operator)).to eq(%w[initclip])
+    end
+  end
+
+  context "with a discarded save object" do
+    let(:source) { "save 2 2 scale pop initclip restore 0 0 10 10 rectfill" }
+
+    it "does not restore a save that is no longer on the operand stack" do
+      expect(content).to eq("q\n2 0 0 2 0 0 cm\n0 0 10 10 re\nf\nQ\n")
+      expect(projection.warnings.map(&:operator)).to eq(%w[pop initclip restore])
+    end
+  end
+
+  context "with a saved matrix above a save object" do
+    let(:source) do
+      "save 2 2 scale matrix currentmatrix 5 6 translate initclip restore setmatrix " \
+        "0 0 10 10 rectfill restore 0 0 10 10 rectfill"
+    end
+
+    it "keeps the matrix for setmatrix when the first restore cannot reach the save" do
+      expect(content).to eq(<<~CONTENT)
+        q
+        2 0 0 2 0 0 cm
+        1 0 0 1 5 6 cm
+        1 0 0 1 -5 -6 cm
+        0 0 10 10 re
+        f
+        Q
+        0 0 10 10 re
+        f
+      CONTENT
+      expect(projection.warnings.map(&:operator)).to eq(%w[initclip restore])
     end
   end
 
