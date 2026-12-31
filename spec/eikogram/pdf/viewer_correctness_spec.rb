@@ -60,7 +60,9 @@ RSpec.describe "PDF viewer correctness" do
   it "reports a missing startxref in a damaged PDF with qpdf --check" do
     Dir.mktmpdir do |dir|
       pdf = File.join(dir, "broken.pdf")
-      File.binwrite(pdf, "%PDF-1.7\n")
+      # A header alone makes some qpdf versions seek to offset -1.
+      # Truncate after the catalog so the reader reaches the startxref check.
+      File.binwrite(pdf, "%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n")
       output, status = capture_tool("qpdf", "--check", pdf)
       expect(status.exitstatus).to eq(2)
       expect(output).to include("can't find startxref")
