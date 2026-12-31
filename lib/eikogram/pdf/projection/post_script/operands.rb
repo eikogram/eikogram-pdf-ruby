@@ -28,13 +28,16 @@ module Eikogram
           private_constant :CONSUMERS, :STACK_EFFECTS
 
           DictionarySnapshot = Data.define(:stack, :contents)
-          private_constant :DictionarySnapshot
+          Checkpoint = Data.define(:values, :dictionaries, :matrices, :bound_operators)
+          private_constant :DictionarySnapshot, :Checkpoint
 
           attr_reader :matrices
 
           def initialize
             @values = []
-            @dictionaries = [{}]
+            @globaldict = {}
+            @userdict = {}
+            @dictionaries = [@globaldict, @userdict]
             @bound_operators = {}.compare_by_identity
             # currentmatrix writes into a shared PostScript array. Keep its
             # contents by identity without mutating the immutable source model.
@@ -43,6 +46,17 @@ module Eikogram
 
           def matrix_contents(value)
             @matrices.fetch(value, value)
+          end
+
+          def checkpoint
+            Checkpoint.new(@values.dup, save_dictionaries, @matrices.dup, @bound_operators.dup)
+          end
+
+          def rollback(saved)
+            @values = saved.values
+            restore_dictionaries(saved.dictionaries)
+            @matrices = saved.matrices
+            @bound_operators = saved.bound_operators
           end
 
           # Closed dictionaries can still be reachable by name. Snapshot each
@@ -99,7 +113,7 @@ module Eikogram
               @dictionaries << (dictionary.is_a?(Hash) ? dictionary : {})
               return
             when "end"
-              @dictionaries.pop if @dictionaries.size > 1
+              @dictionaries.pop if @dictionaries.size > 2
               return
             end
 
@@ -135,34 +149,18 @@ module Eikogram
               return nil
             end
 
-            case op.visit_name
+            # A local procedure can hide even an arithmetic operator. After
+            # end or restore the parser may still call it an InvokeProcedure.
+            case op.keyword
             when "add", "sub", "mul", "div" then calculate(op.keyword)
             when "neg" then result(pop_number&.-@)
             when "dup" then result(peek)
             when "exch" then exchange
             when "roll" then roll
             when "astore" then store_matrix
+            when "currentdict" then result(@dictionaries.last)
             when "def" then define_value
-            when "invoke_procedure"
-              # The parser can retain a procedure reference after end or
-              # restore. Rebuild the visible built-in from the live stack.
-              builtin = Eikogram::Ps::Model::Operators[op.keyword]
-              return resolve_name(op.keyword) unless builtin
-
-              resolved = builtin.from_operands(self)
-              resolved unless @invalid
-            when "unknown" then resolve_name(op.keyword)
-            when *CONSUMERS
-              # A hand-built body can contain just the populated operators.
-              # Only font selection still has a result to pass along then.
-              unless @postfix
-                return op unless %w[scalefont setfont].include?(op.visit_name)
-
-                @values << op.size if op.visit_name == "scalefont"
-              end
-              resolved = op.class.from_operands(self)
-              resolved unless @invalid
-            else op
+            else resolve_operator(op)
             end
           end
 
@@ -189,6 +187,28 @@ module Eikogram
           end
 
           private
+
+          def resolve_operator(op)
+            case op.visit_name
+            when "invoke_procedure"
+              builtin = Eikogram::Ps::Model::Operators[op.keyword]
+              return resolve_name(op.keyword) unless builtin
+            when "unknown" then return resolve_name(op.keyword)
+            when *CONSUMERS
+              # A hand-built body can contain just the populated operators.
+              # Only font selection still has a result to pass along then.
+              unless @postfix
+                return op unless %w[scalefont setfont].include?(op.visit_name)
+
+                @values << op.size if op.visit_name == "scalefont"
+              end
+              builtin = op.class
+            else return op
+            end
+
+            resolved = builtin.from_operands(self)
+            resolved unless @invalid
+          end
 
           def discard_arguments
             @values.pop until @values.empty? || saved_value?(peek)
@@ -272,7 +292,8 @@ module Eikogram
 
           def resolve_name(name)
             case name
-            when "userdict" then result(@dictionaries.first)
+            when "globaldict" then result(@globaldict)
+            when "userdict" then result(@userdict)
             when "bind" then bind_procedure
             when "array"
               result(pop_number == 6 ? Literals::ArrayLiteral.new(Array.new(6)) : nil)

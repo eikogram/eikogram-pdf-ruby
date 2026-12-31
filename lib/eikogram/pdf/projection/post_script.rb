@@ -13,8 +13,9 @@ module Eikogram
 
         UnsupportedOperator = Data.define(:operator, :body_index)
         State = Data.define(:path, :font, :matrix, :dictionaries, :matrices)
+        Checkpoint = Data.define(:path, :font, :matrix, :states, :operands, :content, :warning_count)
         Literals = Eikogram::Ps::Model::Literals
-        private_constant :Literals, :Operands, :Path, :State
+        private_constant :Literals, :Operands, :Path, :State, :Checkpoint
 
         attr_reader :warnings
 
@@ -63,12 +64,21 @@ module Eikogram
           if resolved.is_a?(Literals::Procedure)
             return invoke(resolved, index, depth) if depth.positive?
 
-            # Stop only this expansion and report its top-level call site.
-            catch(:execution_limit) { return invoke(resolved, index, depth) }
-            return unsupported(op, index)
+            return run_procedure(resolved, op, index)
           end
 
           draw(resolved, index)
+        end
+
+        def run_procedure(procedure, op, index)
+          catch(:execution_limit) { return invoke(procedure, index, 0) }
+
+          # Discard the interrupted call, including any unmatched gsave or
+          # transform, but keep its work charged against the expansion limit.
+          rollback(@checkpoint) if @checkpoint
+          unsupported(op, index)
+        ensure
+          @checkpoint = nil
         end
 
         def invoke(procedure, index, depth)
@@ -78,7 +88,25 @@ module Eikogram
           throw :execution_limit if depth >= 64 || expansion > @remaining_steps
 
           @remaining_steps -= expansion
+          # A chain of single-token aliases cannot change state before
+          # calling another procedure. Snapshot only at the first real expansion.
+          @checkpoint ||= checkpoint if expansion.positive?
           procedure.body.each { |node| execute(node, index, depth + 1) }
+        end
+
+        def checkpoint
+          Checkpoint.new(@path.dup, @font, @matrix, @states.dup, @operands.checkpoint,
+                         canvas.stream.stream, warnings.size)
+        end
+
+        def rollback(saved)
+          @path = saved.path
+          @font = saved.font
+          @matrix = saved.matrix
+          @states = saved.states
+          @operands.rollback(saved.operands)
+          canvas.stream.stream = saved.content
+          warnings.slice!(saved.warning_count..)
         end
 
         def draw(op, index)
@@ -135,7 +163,8 @@ module Eikogram
           # grestore resets to a save boundary without consuming the save.
           keep = grestore && state.dictionaries
           @states.pop unless keep
-          @path = keep ? state.path.dup : state.path
+          # A procedure checkpoint may still reference a popped state.
+          @path = state.path.dup
           @font = state.font
           @matrix = state.matrix
           canvas.emit_op(Content::Operator::RestoreGraphicsState)

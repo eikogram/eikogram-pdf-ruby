@@ -695,6 +695,43 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
     it "bounds execution and reports the top-level call site" do
       expect(projection.warnings).to eq([described_class::UnsupportedOperator.new(operator: "again", body_index: 3)])
     end
+
+    context "when a nested call changes the caller's state before recursing" do
+      let(:source) do
+        <<~PS
+          /x 20 def /again { again } def
+          /marker { /x 90 def 50 50 translate newpath 1 1 2 2 rectfill 80 again } def
+          gsave 10 10 moveto 15 marker x lineto stroke grestore
+        PS
+      end
+
+      it "discards partial paint and preserves the path, operands and definitions" do
+        expect(content).to eq("q\n10 10 m\n15 20 l\nS\nQ\n")
+        expect(projection.warnings.map(&:operator)).to eq(["marker"])
+      end
+    end
+  end
+
+  context "when the expansion limit interrupts a translated marker" do
+    let(:source) do
+      <<~PS
+        %!PS-Adobe-3.0
+        %%BoundingBox: 0 0 100 100
+        %%EndComments
+        /shape { #{'0 0 moveto 1 1 lineto newpath ' * 12} } def
+        /marker { gsave 50 50 translate shape grestore } def
+        #{'marker ' * 2000}
+        10 10 moveto 20 20 lineto stroke
+      PS
+    end
+
+    it "keeps only completed markers and draws the final stroke in page coordinates" do
+      expect(projection.warnings.map(&:operator).uniq).to eq(["marker"])
+      completed = 2000 - projection.warnings.size
+      expect(completed).to be_positive
+      markers = "q\n1 0 0 1 50 50 cm\nQ\n" * completed
+      expect(content).to eq("#{markers}10 10 m\n20 20 l\nS\n")
+    end
   end
 
   context "with definitions in a local dictionary" do
@@ -715,17 +752,39 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
       adapter = described_class.new(Eikogram::Ps.parse(source))
       expect(adapter.document.pages.first.decoded_content).to eq("0 0 m\n90 0 l\n90 90 l\nf\n")
     end
+
+    it "restores stack operators hidden by local procedures" do
+      source = "1 dict begin /mul { add } def end 5 10 mul 20 moveto 60 60 lineto stroke"
+      adapter = described_class.new(Eikogram::Ps.parse(source))
+      expect(adapter.document.pages.first.decoded_content).to eq("50 20 m\n60 60 l\nS\n")
+    end
   end
 
   context "with numeric definitions in persistent dictionaries" do
     {
       "userdict" => "userdict begin /a 10 def end a a moveto 90 90 lineto stroke",
+      "globaldict" => "globaldict begin /a 10 def end a a moveto 90 90 lineto stroke",
+      "currentdict" => "10 dict begin /a 10 def currentdict end begin a a moveto 90 90 lineto stroke end",
       "a reopened dictionary" => "/D 10 dict def D begin /a 10 def end D begin a a moveto 90 90 lineto stroke end",
     }.each do |scope, program|
       it "keeps the path origin defined in #{scope}" do
         adapter = described_class.new(Eikogram::Ps.parse(program))
         expect(adapter.document.pages.first.decoded_content).to eq("10 10 m\n90 90 l\nS\n")
       end
+    end
+  end
+
+  context "with a global procedure shadowed in userdict" do
+    let(:source) do
+      <<~PS
+        globaldict begin /paint { rectfill } def end
+        userdict begin /paint { rectstroke } def end
+        globaldict begin 1 2 3 4 paint end 5 6 7 8 paint
+      PS
+    end
+
+    it "finds the definition in the topmost dictionary" do
+      expect(content).to eq("1 2 3 4 re\nf\n5 6 7 8 re\nS\n")
     end
   end
 
