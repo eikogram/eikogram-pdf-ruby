@@ -58,6 +58,7 @@ module Eikogram
           resolved = @operands.resolve(op)
           return unsupported(op, index) unless resolved
           return if resolved == :consumed
+
           if resolved.is_a?(Literals::Procedure)
             return invoke(resolved, index, depth) if depth.positive?
 
