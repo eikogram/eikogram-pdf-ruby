@@ -550,6 +550,37 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
     end
   end
 
+  context "with a large path drawn through bound aliases" do
+    let(:source) do
+      lines = "1 1 l\n" * 100_001
+      "/m { moveto } bind def /l { lineto } bind def /S { stroke } bind def 0 0 m\n#{lines}S 10 10 m 20 20 l S"
+    end
+
+    it "paints every segment and continues with the second stroke" do
+      drawing = projection.document.pages.first.decoded_content
+      expect(drawing.scan(" l\n").size).to eq(100_002)
+      expect(drawing.scan("S\n").size).to eq(2)
+      expect(drawing).to end_with("S\n10 10 m\n20 20 l\nS\n")
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with Cairo's rectangle procedure" do
+    let(:source) do
+      <<~PS
+        /f { fill } bind def
+        /re { exch dup neg 3 1 roll 5 3 roll moveto 0 rlineto
+              0 exch rlineto 0 rlineto closepath } bind def
+        10 10 20 30 re f
+      PS
+    end
+
+    it "uses the width and height to draw all four sides" do
+      expect(content).to eq("10 10 m\n30 10 l\n30 40 l\n10 40 l\nh\nf\n")
+      expect(projection.warnings).to be_empty
+    end
+  end
+
   context "with a procedure returning a distance" do
     let(:source) do
       <<~PS
@@ -646,11 +677,52 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
     end
   end
 
+  context "with excessive procedure expansion before a drawing" do
+    let(:source) do
+      levels = (1..17).map { |n| "/p#{n} { p#{n - 1} p#{n - 1} } def" }
+      "/p0 {} def #{levels.join(' ')} /S { stroke } bind def p17 1 2 moveto 3 4 lineto S"
+    end
+
+    it "limits expansion at the call site and still executes the stroke alias" do
+      expect(content).to eq("1 2 m\n3 4 l\nS\n")
+      expect(projection.warnings.map(&:operator)).to eq(["p17"])
+    end
+  end
+
   context "with a recursive procedure" do
     let(:source) { "/again { again } def again" }
 
     it "bounds execution and reports the top-level call site" do
       expect(projection.warnings).to eq([described_class::UnsupportedOperator.new(operator: "again", body_index: 3)])
+    end
+  end
+
+  context "with definitions in a local dictionary" do
+    it "restores the built-in scale operator" do
+      source = "1 dict begin /scale 2 def end 2 2 scale 0 0 moveto 90 0 lineto 90 90 lineto stroke"
+      adapter = described_class.new(Eikogram::Ps.parse(source))
+      expect(adapter.document.pages.first.decoded_content).to eq("2 0 0 2 0 0 cm\n0 0 m\n90 0 l\n90 90 l\nS\n")
+    end
+
+    it "restores the built-in fill operator" do
+      source = "1 dict begin /fill 1 def end 0 0 moveto 90 0 lineto 90 90 lineto fill"
+      adapter = described_class.new(Eikogram::Ps.parse(source))
+      expect(adapter.document.pages.first.decoded_content).to eq("0 0 m\n90 0 l\n90 90 l\nf\n")
+    end
+
+    it "discards the parser's reference to a local procedure after end" do
+      source = "1 dict begin /fill { stroke } def end 0 0 moveto 90 0 lineto 90 90 lineto fill"
+      adapter = described_class.new(Eikogram::Ps.parse(source))
+      expect(adapter.document.pages.first.decoded_content).to eq("0 0 m\n90 0 l\n90 90 l\nf\n")
+    end
+  end
+
+  context "with an unresolved definition of a built-in" do
+    let(:source) { "/fill /fill load def 0 0 moveto 90 0 lineto 90 90 lineto fill" }
+
+    it "reports the unsupported expression and keeps the fill operator available" do
+      expect(content).to eq("0 0 m\n90 0 l\n90 90 l\nf\n")
+      expect(projection.warnings.map(&:operator)).to eq(%w[load def])
     end
   end
 

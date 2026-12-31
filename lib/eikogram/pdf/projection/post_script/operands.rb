@@ -27,11 +27,11 @@ module Eikogram
           })
           private_constant :CONSUMERS, :STACK_EFFECTS
 
-          attr_reader :names, :matrices
+          attr_reader :dictionaries, :matrices
 
           def initialize
             @values = []
-            @names = {}
+            @dictionaries = [{}]
             @bound_operators = {}.compare_by_identity
             # currentmatrix writes into a shared PostScript array. Keep its
             # contents by identity without mutating the immutable source model.
@@ -65,6 +65,10 @@ module Eikogram
           # saved state or matrix underneath its arguments for later use.
           def invalidate(op)
             @postfix = true
+            # Dictionary objects are unsupported, but local definitions
+            # must still leave scope at the matching end.
+            @dictionaries << {} if op.keyword == "begin"
+            @dictionaries.pop if op.keyword == "end" && @dictionaries.size > 1
             if op.keyword == "clear"
               @values.clear
             elsif op.class.consumes
@@ -84,7 +88,11 @@ module Eikogram
             @invalid = false
             # The parser also emits typed operators for executable names
             # inside unbound procedures, even when a definition shadows them.
-            return resolve_name(op.keyword) if @names.key?(op.keyword) && !@bound_operators.key?(op)
+            unless @bound_operators.key?(op)
+              value = lookup(op.keyword)
+              return value if value.is_a?(Literals::Procedure)
+              return result(value) if value
+            end
 
             if (effect = STACK_EFFECTS[op.keyword])
               inputs, outputs = effect
@@ -95,10 +103,21 @@ module Eikogram
 
             case op.visit_name
             when "add", "sub", "mul", "div" then calculate(op.keyword)
+            when "neg" then result(pop_number&.-@)
+            when "dup" then result(peek)
+            when "exch" then exchange
             when "roll" then roll
             when "astore" then store_matrix
             when "def" then define_value
-            when "unknown", "invoke_procedure" then resolve_name(op.keyword)
+            when "invoke_procedure"
+              # The parser can retain a procedure reference after end or
+              # restore. Rebuild the visible built-in from the live stack.
+              builtin = Eikogram::Ps::Model::Operators[op.keyword]
+              return resolve_name(op.keyword) unless builtin
+
+              resolved = builtin.from_operands(self)
+              resolved unless @invalid
+            when "unknown" then resolve_name(op.keyword)
             when *CONSUMERS
               # A hand-built body can contain just the populated operators.
               # Only font selection still has a result to pass along then.
@@ -166,6 +185,14 @@ module Eikogram
             :consumed
           end
 
+          def exchange
+            top = pop
+            below = pop
+            push(top)
+            push(below)
+            :consumed unless @invalid
+          end
+
           def saved_value?(value)
             value.is_a?(State) || matrix_contents(value).is_a?(Model::Matrix)
           end
@@ -188,18 +215,21 @@ module Eikogram
 
               next unless node.is_a?(Eikogram::Ps::Model::Operator)
               next unless Eikogram::Ps::Model::Operators[node.keyword] == node.class
-              next if @names.key?(node.keyword)
+              next if lookup(node.keyword)
 
               @bound_operators[node] = true
             end
             :consumed
           end
 
-          def resolve_name(name)
-            value = @names[name]
-            return value if value.is_a?(Literals::Procedure)
-            return result(value) if @names.key?(name)
+          def lookup(name)
+            @dictionaries.reverse_each do |dictionary|
+              return dictionary[name] if dictionary.key?(name)
+            end
+            nil
+          end
 
+          def resolve_name(name)
             case name
             when "bind" then bind_procedure
             when "array"
@@ -233,8 +263,10 @@ module Eikogram
             key = pop
             return unless key.is_a?(Literals::Name) && key.literal?
 
-            @names[key.value] = value
-            :consumed if value
+            return unless value
+
+            @dictionaries.last[key.value] = value
+            :consumed
           end
 
           def calculate(keyword)

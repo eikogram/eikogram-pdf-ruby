@@ -12,7 +12,7 @@ module Eikogram
         autoload :Path, "eikogram/pdf/projection/post_script/path"
 
         UnsupportedOperator = Data.define(:operator, :body_index)
-        State = Data.define(:path, :font, :matrix, :names, :matrices)
+        State = Data.define(:path, :font, :matrix, :dictionaries, :matrices)
         Literals = Eikogram::Ps::Model::Literals
         private_constant :Literals, :Operands, :Path, :State
 
@@ -28,10 +28,10 @@ module Eikogram
           @path = Path.new
           @font = [:Helvetica, 12]
           @operands = Operands.new
-          @remaining_steps = 100_000
-          catch(:execution_limit) do
-            program.body.each_with_index { |node, index| execute(node, index, 0) }
-          end
+          # Allow linear growth for large drawings that abbreviate every
+          # operator. Limit expansion of compact, deeply branching programs.
+          @remaining_steps = [100_000, program.body.size * 16].max
+          program.body.each_with_index { |node, index| execute(node, index, 0) }
           restore_state until @states.empty?
           warnings.freeze
         end
@@ -60,19 +60,24 @@ module Eikogram
           resolved = @operands.resolve(op)
           return unsupported(op, index) unless resolved
           return if resolved == :consumed
-          return invoke(resolved, op, index, depth) if resolved.is_a?(Literals::Procedure)
+          if resolved.is_a?(Literals::Procedure)
+            return invoke(resolved, index, depth) if depth.positive?
+
+            # Stop only this expansion and report its top-level call site.
+            catch(:execution_limit) { return invoke(resolved, index, depth) }
+            return unsupported(op, index)
+          end
 
           draw(resolved, index)
         end
 
-        def invoke(procedure, op, index, depth)
-          # Bound both recursion and repeated expansion of short procedures.
-          if depth >= 64 || procedure.body.size > @remaining_steps
-            unsupported(op, index)
-            throw :execution_limit
-          end
+        def invoke(procedure, index, depth)
+          # Count the extra nodes introduced by replacing the call. A
+          # single-operator alias adds no work beyond the original token.
+          expansion = [procedure.body.size - 1, 0].max
+          throw :execution_limit if depth >= 64 || expansion > @remaining_steps
 
-          @remaining_steps -= procedure.body.size
+          @remaining_steps -= expansion
           procedure.body.each { |node| execute(node, index, depth + 1) }
         end
 
@@ -117,9 +122,9 @@ module Eikogram
 
         def save_state(include_vm: false)
           # Only save/restore roll back definitions and writes to PostScript arrays.
-          names = @operands.names.dup if include_vm
+          dictionaries = @operands.dictionaries.map(&:dup) if include_vm
           matrices = @operands.matrices.dup if include_vm
-          state = State.new(@path.dup, @font, @matrix, names, matrices)
+          state = State.new(@path.dup, @font, @matrix, dictionaries, matrices)
           @states << state
           canvas.save_graphics_state
           state
@@ -128,7 +133,7 @@ module Eikogram
         def restore_state(grestore: false)
           state = @states.last
           # grestore resets to a save boundary without consuming the save.
-          keep = grestore && state.names
+          keep = grestore && state.dictionaries
           @states.pop unless keep
           @path = keep ? state.path.dup : state.path
           @font = state.font
@@ -144,7 +149,7 @@ module Eikogram
           return unsupported(op, index) unless depth
 
           restore_state while @states.size > depth
-          @operands.names.replace(saved.names)
+          @operands.dictionaries.replace(saved.dictionaries)
           @operands.matrices.replace(saved.matrices)
         end
 
