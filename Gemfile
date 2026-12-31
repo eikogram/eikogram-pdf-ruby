@@ -15,7 +15,7 @@ gem "rubocop-rspec", "~> 3.5"
 gem "chunky_png", "~> 1.4", require: false, group: :test
 gem "eikogram-cgm", require: false
 gem "eikogram-emf", require: false
-gem "eikogram-postscript", require: false
+gem "eikogram-ps", require: false
 gem "json_schemer", "~> 2.0", require: false, group: :test
 gem "lens_core", github: "claricle/lens_core", branch: "main", require: false
 gem "lutaml", "~> 0.12.0" # the renamed lutaml-model (lutaml/lutaml v0.12.x)

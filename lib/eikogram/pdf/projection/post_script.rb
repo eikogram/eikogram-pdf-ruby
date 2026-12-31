@@ -3,16 +3,16 @@
 module Eikogram
   module Pdf
     module Projection
-      # Draw the top-level painting operators of an Eikogram::Postscript::Model::Program.
+      # Draw the top-level painting operators of an Eikogram::Ps::Model::Program.
       # PostScript uses PDF points and an upward y axis. Without DSC bounds,
       # use the same Letter page as Document::Pages#add.
       class PostScript < Base
-        Projection.require_optional("eikogram-postscript")
+        Projection.require_optional("eikogram-ps")
         autoload :Operands, "eikogram/pdf/projection/post_script/operands"
         autoload :Path, "eikogram/pdf/projection/post_script/path"
 
         UnsupportedOperator = Data.define(:operator, :body_index)
-        Literals = Eikogram::Postscript::Model::Literals
+        Literals = Eikogram::Ps::Model::Literals
         private_constant :Literals, :Operands, :Path
 
         attr_reader :warnings
@@ -27,9 +27,9 @@ module Eikogram
           @font = [:Helvetica, 12]
           @operands = Operands.new
           program.body.each_with_index do |node, index|
-            next if node.is_a?(Eikogram::Postscript::Model::Program::DSCMarker)
+            next if node.is_a?(Eikogram::Ps::Model::Program::DSCMarker)
 
-            if node.is_a?(Eikogram::Postscript::Model::Operator)
+            if node.is_a?(Eikogram::Ps::Model::Operator)
               project(node, index)
             else
               @operands.push(node)
