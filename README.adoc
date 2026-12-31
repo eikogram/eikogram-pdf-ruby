@@ -66,9 +66,67 @@ by the test suite.
 
 `Eikogram::Pdf.validate` and `Eikogram::Pdf.validate_file` validate a
 document against the PDF conformance profiles (PDF/A, PDF/X, PDF/UA,
-PDF/VT, PDF 2.0 AF, PAdES, LTV, Tagged PDF and structure elements) over
-the `Eikogram::Pdf::Conformance` rule sets and return a lens_core
-diagnostics v1 report.
+WTPDF, PDF/VT, PDF 2.0 AF, PAdES, LTV, Tagged PDF and structure
+elements) over the `Eikogram::Pdf::Conformance` rule sets and return a
+lens_core diagnostics v1 report.
+
+[cols="1,2,4", options="header"]
+|===
+| Profile family | Levels (default first) | Standard
+
+| `:pdf_a`
+| `:a1a`, `:a1b`, `:a2a`, `:a2b` (default), `:a2u`, `:a3a`, `:a3b`,
+  `:a3u`, `:a4`, `:a4e`, `:a4f`
+| ISO 19005 (PDF/A); `a2u`/`a3u` add the Unicode mapping rules,
+  `a4e`/`a4f` the PDF/A-4 engineering and file-attachment levels
+
+| `:pdf_x`
+| `:x1a`, `:x3`, `:x4` (default), `:x6`
+| ISO 15930 (PDF/X)
+
+| `:pdf_ua`
+| `:ua1` (default), `:ua2`
+| ISO 14289 (PDF/UA); `:ua2` is PDF/UA-2 (ISO 14289-2)
+
+| `:wtpdf`
+| `:wt1a` (default), `:wt1r`
+| WTPDF 1.0 Accessibility (`wt1a`) and Reuse (`wt1r`); Reuse relaxes
+  the accessibility-only rules
+
+| `:pdf_vt`
+| `:vt1` (default), `:vt2`
+| ISO 16612 (PDF/VT)
+
+| `:pades`
+| `:"B-B"` (default), `:"B-T"`, `:"B-LT"`, `:"B-LTA"`
+| ETSI EN 319 142-1 (PAdES)
+
+| `:pdf_2_af`, `:ltv`, `:tagged_pdf`, `:structure_elements`
+| no level
+| PDF 2.0 App Note 002, ETSI EN 319 102-1, ISO 32000-2
+
+| `:pdf_a4_deep`, `:pdf_ua2_deep`, `:pdf_ua_tagging_deep`
+| no level
+| deep rule sets behind the profiles above
+|===
+
+Leveled profile families raise `ArgumentError` for an unknown level,
+and profiles without levels raise `ArgumentError` when a level is
+passed.
+
+The embedded rule sets cover the structural requirements that can be
+decided over the typed Eikogram::Pdf model. They are a subset of the
+full validation profiles: table-regularity geometry, glyph-level font
+checks, marked-content/`StructParent` mapping and the PDF/UA-2
+`FENote`/`TOCI` details remain outside the lens. PDF/A-4 (base) keeps
+the historical embedded-file prohibition while PDF/A-4e and PDF/A-4f
+permit embedded files per ISO 19005-4 (`a4f` requires the
+`EmbeddedFiles` name tree).
+
+A veraPDF parity harness (`spec/eikogram/pdf/conformance/verapdf_parity_spec.rb`)
+compares the lens's pass/fail verdicts with the installed `veraPDF` on
+the pinned corpus fixtures and generated PDF/A, PDF/UA and WTPDF
+documents.
 
 [source,ruby]
 ----

@@ -14,7 +14,7 @@ module Eikogram
         PROFILES = {
           pdf_a: { module: :PdfA, default_level: :a2b }.freeze,
           pdf_x: { module: :PdfX, default_level: :x4 }.freeze,
-          pdf_ua: { module: :PdfUA }.freeze,
+          pdf_ua: { module: :PdfUA, default_level: :ua1 }.freeze,
           pdf_vt: { module: :PdfVT, default_level: :vt1 }.freeze,
           pdf_2_af: { module: :Pdf2AF }.freeze,
           pades: { module: :Pades, default_level: :"B-B" }.freeze,
@@ -24,6 +24,7 @@ module Eikogram
           pdf_a4_deep: { module: :PdfA4Deep }.freeze,
           pdf_ua2_deep: { module: :PdfUA2Deep }.freeze,
           pdf_ua_tagging_deep: { module: :PdfUATaggingDeep }.freeze,
+          wtpdf: { module: :Wtpdf, default_level: :wt1a }.freeze,
         }.freeze
 
         class << self
@@ -55,7 +56,20 @@ module Eikogram
               return validator.validate(document)
             end
 
-            validator.validate(document, level: level || default_level)
+            selected = level || default_level
+            check_level(profile, validator, selected)
+            validator.validate(document, level: selected)
+          end
+
+          def check_level(profile, validator, level)
+            return unless validator.respond_to?(:profiles)
+
+            levels = validator.profiles.keys
+            return if levels.include?(level.to_sym)
+
+            raise ArgumentError,
+                  "unknown level #{level.inspect} for profile " \
+                  "#{profile.inspect}; expected one of #{levels.join(', ')}"
           end
 
           def document_for(input)

@@ -120,7 +120,12 @@ module Eikogram
         end
 
         def validate(document, level: :vt1)
-          rs = LEVEL_RULESETS[level] || SHARED
+          key = level.to_sym
+          rs = LEVEL_RULESETS.fetch(key) do
+            raise ArgumentError,
+                  "unknown PDF/VT level #{level.inspect}; expected one of " \
+                  "#{LEVEL_RULESETS.keys.join(', ')}"
+          end
           rs.validate(document)
         end
       end

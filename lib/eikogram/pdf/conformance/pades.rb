@@ -160,7 +160,12 @@ module Eikogram
         end
 
         def validate(document, level: :"B-B")
-          rs = LEVEL_RULESETS[level] || SHARED
+          key = level.to_sym
+          rs = LEVEL_RULESETS.fetch(key) do
+            raise ArgumentError,
+                  "unknown PAdES level #{level.inspect}; expected one of " \
+                  "#{LEVEL_RULESETS.keys.join(', ')}"
+          end
           rs.validate(document)
         end
 

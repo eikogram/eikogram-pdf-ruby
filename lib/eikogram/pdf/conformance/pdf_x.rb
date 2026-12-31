@@ -22,19 +22,19 @@ module Eikogram
         module_function
 
         def profiles
-          { x1a: X1A, x3: X3, x4: X4, x6: X6 }
+          LEVEL_RULESETS.dup
         end
 
         def validate(document, level: :x4)
-          rule_set_for(level).validate(document)
+          key = level.to_sym
+          rule_set_for(key).validate(document)
         end
 
         def rule_set_for(level)
-          case level.to_s
-          when /\Ax1/i then X1A
-          when /\Ax3/i then X3
-          when /\Ax6/i then X6
-          else X4
+          LEVEL_RULESETS.fetch(level.to_sym) do
+            raise ArgumentError,
+                  "unknown PDF/X level #{level.inspect}; expected one of " \
+                  "#{LEVEL_RULESETS.keys.join(', ')}"
           end
         end
 
@@ -278,6 +278,8 @@ module Eikogram
           rs.register(X6_VERSION_RULE)
           rs.register(X6_OUTPUT_INTENT_RULE)
         end
+
+        LEVEL_RULESETS = { x1a: X1A, x3: X3, x4: X4, x6: X6 }.freeze
 
         def scan_color_spaces(doc, &block)
           doc.each_indirect_of(Eikogram::Pdf::Model::Cos::Dictionary) do |obj|

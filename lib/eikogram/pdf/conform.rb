@@ -26,12 +26,13 @@ module Eikogram
         # +LensCore::Report+.
         #
         # +input+ is an +Eikogram::Pdf::Document+, a Pathname, or PDF bytes.
-        # +profile+ names the profile family (+:pdf_a+, +:pdf_x+, +:pdf_ua+,
+        # +profile+ names the profile family (+:pdf_a+, +:pdf_x+, +:pdf_ua+
+        # with levels +:ua1+/:ua2+, +:wtpdf+ with levels +:wt1a+/:wt1r+,
         # +:pdf_vt+, +:pdf_2_af+, +:pades+, +:ltv+, +:tagged_pdf+,
         # +:structure_elements+, +:pdf_a4_deep+, +:pdf_ua2_deep+,
-        # +:pdf_ua_tagging_deep+); +level+ selects the level within a profile
-        # family that has levels. +timestamp+ is caller-supplied and never
-        # defaulted.
+        # +:pdf_ua_tagging_deep+); +level+ selects the level within a
+        # profile family that has levels. +timestamp+ is caller-supplied
+        # and never defaulted.
         def validate(input, profile:, level: nil, timestamp: nil)
           Validator.call(input, profile: profile, level: level,
                                 timestamp: timestamp)

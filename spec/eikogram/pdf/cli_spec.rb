@@ -132,7 +132,9 @@ RSpec.describe "eikogram-pdf CLI" do
       expect(out).to be_empty
       expect(err).to include('Unknown profile "PDF/A-2b"')
       expect(err.split("Valid keys: ").last.strip.split(", ")).to contain_exactly(
-        "a1a", "a1b", "a2a", "a2b", "a3a", "a3b", "a4", "x1a", "x3", "x4", "x6", "vt1", "vt2", "ua"
+        "a1a", "a1b", "a2a", "a2b", "a2u", "a3a", "a3b", "a3u",
+        "a4", "a4e", "a4f", "x1a", "x3", "x4", "x6", "vt1", "vt2",
+        "ua", "ua1", "ua2", "wt1a", "wt1r"
       )
     end
   end

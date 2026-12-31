@@ -129,14 +129,20 @@ puts result.compliant? ? "PASS" : result.failures.map(&:message)
 ```ruby
 doc = Eikogram::Pdf.open("archival.pdf")
 
-# PDF/A
+# PDF/A (a1a/a1b/a2a/a2b/a2u/a3a/a3b/a3u/a4/a4e/a4f)
 result = Eikogram::Pdf::Conformance::PdfA.validate(doc, level: :a2b)
 puts "PDF/A-2b: #{result.passed? ? 'PASS' : 'FAIL'}"
 result.errors.each { |e| puts "  ERROR: #{e.message}" }
 
-# PDF/UA
+# PDF/UA (ua1) and PDF/UA-2 (ua2)
 result = Eikogram::Pdf::Conformance::PdfUA.validate(doc)
-puts "PDF/UA: #{result.passed? ? 'PASS' : 'FAIL'}"
+puts "PDF/UA-1: #{result.passed? ? 'PASS' : 'FAIL'}"
+result = Eikogram::Pdf::Conformance::PdfUA.validate(doc, level: :ua2)
+puts "PDF/UA-2: #{result.passed? ? 'PASS' : 'FAIL'}"
+
+# WTPDF 1.0 Accessibility (wt1a) and Reuse (wt1r)
+result = Eikogram::Pdf::Conformance::Wtpdf.validate(doc, level: :wt1a)
+puts "WTPDF Accessibility: #{result.passed? ? 'PASS' : 'FAIL'}"
 ```
 
 ## Linearization (Fast Web View)

@@ -68,8 +68,16 @@ RSpec.describe "Eikogram::Pdf conformance lens entry points" do
     it "rejects an unknown profile and a level for a profile without levels" do
       expect { Eikogram::Pdf.validate(document, profile: :nope) }
         .to raise_error(ArgumentError, /unknown profile/)
-      expect { Eikogram::Pdf.validate(document, profile: :pdf_ua, level: :ua1) }
+      expect { Eikogram::Pdf.validate(document, profile: :tagged_pdf, level: :ua1) }
         .to raise_error(ArgumentError, /takes no level/)
+    end
+
+    it "selects the PDF/UA and WTPDF levels" do
+      ua2 = Eikogram::Pdf.validate(bytes, profile: :pdf_ua, level: :ua2)
+      wt1r = Eikogram::Pdf.validate(bytes, profile: :wtpdf, level: :wt1r)
+
+      expect(ua2.profile.id).to eq("pdf-ua-2")
+      expect(wt1r.profile.id).to eq("wtpdf-1-0-reuse")
     end
 
     it "dispatches every profile family" do
@@ -80,6 +88,7 @@ RSpec.describe "Eikogram::Pdf conformance lens entry points" do
       expected = %w[
         pdf-a-2 pdf-x-4 pdf-ua-1 pdf-vt-1 pdf-2-0-af pades-b-b ltv taggedpdf
         structure-elements pdf-a-4-deep pdf-ua-2-deep pdf-ua-tagging-deep
+        wtpdf-1-0-accessibility
       ]
 
       expect(ids).to eq(expected)
