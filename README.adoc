@@ -31,6 +31,28 @@ https://github.com/gettalong/hexapdf[HexaPDF].
 gem install eikogram-pdf
 ----
 
+== Running the specs
+
+The viewer specs check each PDF with `qpdf --check` and render it with
+MuPDF's `mutool draw`. To install both tools, run the command for your platform.
+
+[source,sh]
+----
+brew bundle install                   # macOS
+sudo apt-get install qpdf mupdf-tools  # Debian or Ubuntu
+choco install qpdf mupdf              # Windows
+----
+
+Then run `bundle install` and
+`bundle exec rspec spec/eikogram/pdf/viewer_correctness_spec.rb`.
+Set `QPDF_BIN` or `MUTOOL_BIN` to an executable path if the tool is
+outside your `PATH`.
+
+If `qpdf` is missing locally, the viewer specs use Node.js to run the
+WebAssembly build of `qpdf --check`. The first run downloads the pinned
+module, verifies its SHA-256 checksum and caches it under `tmp/scratch/`.
+CI and explicit `QPDF_BIN` paths require the native executable.
+
 == Usage
 
 [source,ruby]

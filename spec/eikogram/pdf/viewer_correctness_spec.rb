@@ -3,6 +3,7 @@
 require "spec_helper"
 require "open3"
 require "tmpdir"
+require_relative "../../support/qpdf_check"
 require_relative "../../support/render_fixtures"
 
 RSpec.describe "PDF viewer correctness" do
@@ -31,15 +32,41 @@ RSpec.describe "PDF viewer correctness" do
     raise if ENV["CI"] || override
 
     local = File.expand_path("../../../tmp/scratch/bin/#{tool}", __dir__)
-    raise unless File.executable?(local)
+    return Open3.capture2e(local, *args) if File.executable?(local)
+    raise unless tool == "qpdf"
 
-    Open3.capture2e(local, *args)
+    QpdfCheck.wasm(*args)
   end
 
   def run_tool(tool, *args)
     output, status = capture_tool(tool, *args)
     expect(status).to be_success, "#{tool} exited with #{status.exitstatus}\n#{output}"
     output
+  rescue Errno::ENOENT
+    raise "Cannot find #{tool}. Install qpdf and MuPDF (see README.adoc, Running the specs) " \
+          "or set #{tool.upcase}_BIN to the executable path."
+  end
+
+  it "accepts a valid single-page PDF with qpdf --check" do
+    Dir.mktmpdir do |dir|
+      pdf = File.join(dir, "page.pdf")
+      document.pages.add
+      document.write(pdf)
+      output = run_tool("qpdf", "--check", pdf)
+      expect(output).to match(%r{checking (?:.*[/\\])?page\.pdf})
+    end
+  end
+
+  it "reports a missing startxref in a damaged PDF with qpdf --check" do
+    Dir.mktmpdir do |dir|
+      pdf = File.join(dir, "broken.pdf")
+      # A header alone makes some qpdf versions seek to offset -1.
+      # Truncate after the catalog so the reader reaches the startxref check.
+      File.binwrite(pdf, "%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n")
+      output, status = capture_tool("qpdf", "--check", pdf)
+      expect(status.exitstatus).to eq(2)
+      expect(output).to include("can't find startxref")
+    end
   end
 
   # MuPDF's -s 5 hashes the rendered RGB samples before PNG compression.
