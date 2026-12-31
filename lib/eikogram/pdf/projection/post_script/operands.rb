@@ -27,11 +27,18 @@ module Eikogram
           })
           private_constant :CONSUMERS, :STACK_EFFECTS
 
-          attr_reader :names
+          attr_reader :names, :matrices
 
           def initialize
             @values = []
             @names = {}
+            # currentmatrix writes into a shared PostScript array. Keep its
+            # contents by identity without mutating the immutable source model.
+            @matrices = {}.compare_by_identity
+          end
+
+          def matrix_contents(value)
+            @matrices.fetch(value, value)
           end
 
           def push(value)
@@ -50,7 +57,7 @@ module Eikogram
             return unless peek == :unsupported
 
             index = @values.rindex { |value| saved_value?(value) }
-            @values.slice!((index + 1)..) if index && @values[index].is_a?(type)
+            @values.slice!((index + 1)..) if index && matrix_contents(@values[index]).is_a?(type)
           end
 
           # A setter can consume operands without producing any. Keep the
@@ -122,7 +129,7 @@ module Eikogram
           private
 
           def saved_value?(value)
-            value.is_a?(State) || value.is_a?(Model::Matrix)
+            value.is_a?(State) || matrix_contents(value).is_a?(Model::Matrix)
           end
 
           def define_value

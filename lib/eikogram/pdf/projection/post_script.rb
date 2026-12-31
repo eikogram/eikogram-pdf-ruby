@@ -12,7 +12,7 @@ module Eikogram
         autoload :Path, "eikogram/pdf/projection/post_script/path"
 
         UnsupportedOperator = Data.define(:operator, :body_index)
-        State = Data.define(:path, :font, :matrix, :names)
+        State = Data.define(:path, :font, :matrix, :names, :matrices)
         Literals = Eikogram::Ps::Model::Literals
         private_constant :Literals, :Operands, :Path, :State
 
@@ -48,7 +48,7 @@ module Eikogram
 
           # The parser represents save and restore as unknown names.
           case op.keyword
-          when "save" then return @operands.push(save_state(@operands.names.dup))
+          when "save" then return @operands.push(save_state(include_vm: true))
           when "restore" then return restore_saved_state(op, index)
           when "setmatrix" then @operands.prepare_restore(Model::Matrix)
           end
@@ -99,8 +99,11 @@ module Eikogram
           warnings << UnsupportedOperator.new(operator: op.keyword.dup.freeze, body_index: index)
         end
 
-        def save_state(names = nil)
-          state = State.new(@path.dup, @font, @matrix, names)
+        def save_state(include_vm: false)
+          # Only save/restore roll back definitions and writes to PostScript arrays.
+          names = @operands.names.dup if include_vm
+          matrices = @operands.matrices.dup if include_vm
+          state = State.new(@path.dup, @font, @matrix, names, matrices)
           @states << state
           canvas.save_graphics_state
           state
@@ -126,11 +129,14 @@ module Eikogram
 
           restore_state while @states.size > depth
           @operands.names.replace(saved.names)
+          @operands.matrices.replace(saved.matrices)
         end
 
         def current_matrix(op, index)
-          if matrix_value(@operands.pop)
-            @operands.push(@matrix)
+          destination = @operands.pop
+          if matrix_value(destination)
+            @operands.matrices[destination] = @matrix
+            @operands.push(destination)
           else
             @operands.push(nil)
             unsupported(op, index)
@@ -168,6 +174,7 @@ module Eikogram
         end
 
         def matrix_value(values)
+          values = @operands.matrix_contents(values)
           return values if values.is_a?(Model::Matrix)
 
           values = values.map(&:value) if values.is_a?(Literals::ArrayLiteral) && values.all?(Literals::Number)

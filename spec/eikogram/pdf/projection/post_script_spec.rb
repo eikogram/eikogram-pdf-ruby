@@ -248,6 +248,68 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
     end
   end
 
+  context "with a named currentmatrix destination" do
+    let(:source) do
+      <<~PS
+        /m matrix def
+        gsave 50 50 translate m currentmatrix pop grestore
+        m concat 0 0 20 20 rectfill
+      PS
+    end
+
+    it "retains the captured translation for concat after the result is popped" do
+      expect(content).to eq(<<~CONTENT)
+        q
+        1 0 0 1 50 50 cm
+        Q
+        1 0 0 1 50 50 cm
+        0 0 20 20 re
+        f
+      CONTENT
+    end
+
+    context "when a literal destination has multiple names" do
+      let(:source) do
+        <<~PS
+          /m [1 0 0 1 80 90] def /alias m def
+          /captured m currentmatrix def
+          2 3 scale /again captured currentmatrix def
+          5 7 translate alias setmatrix 0 0 10 10 rectfill
+        PS
+      end
+
+      it "writes through the returned destination so setmatrix sees the update through an alias" do
+        expect(content).to eq("2 0 0 3 0 0 cm\n1 0 0 1 5 7 cm\n1 0 0 1 -5 -7 cm\n0 0 10 10 re\nf\n")
+        expect(projection.warnings).to be_empty
+      end
+    end
+
+    context "with two initially equal destinations across save and restore" do
+      let(:source) do
+        <<~PS
+          /a matrix def /b matrix def
+          save 5 7 translate /captured a currentmatrix def
+          a concat b concat restore
+          a concat 0 0 10 10 rectfill
+        PS
+      end
+
+      it "updates only the destination and rolls back the write on restore" do
+        expect(content).to eq(<<~CONTENT)
+          q
+          1 0 0 1 5 7 cm
+          1 0 0 1 5 7 cm
+          1 0 0 1 0 0 cm
+          Q
+          1 0 0 1 0 0 cm
+          0 0 10 10 re
+          f
+        CONTENT
+        expect(projection.warnings).to be_empty
+      end
+    end
+  end
+
   context "with an unknown operator above a saved matrix" do
     let(:source) { "matrix currentmatrix 50 50 translate initclip setmatrix 0 0 10 10 rectfill" }
 
