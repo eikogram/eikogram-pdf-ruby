@@ -805,6 +805,70 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
     end
   end
 
+  context "with a dictionary reopened after the prolog" do
+    {
+      "userdict put" => ["userdict /D 10 dict put D begin", "end D begin"],
+      "a dictionary literal" => ["/D << >> def D begin", "end D begin"],
+      "readonly def" => ["/D 5 dict dup begin", "end readonly def D begin"],
+      "load" => ["/D 10 dict def /D load begin", "end /D load begin"],
+      "a where guard" => ["/D where { pop } { /D 10 dict def } ifelse D begin", "end D begin"],
+      "systemdict" => ["systemdict begin", "end systemdict begin"],
+    }.each do |form, (open, reopen)|
+      it "retains coordinates defined through #{form}" do
+        program = "#{open} /x 10 def #{reopen} x x moveto 90 90 lineto stroke end"
+        adapter = described_class.new(Eikogram::Ps.parse(program))
+        expect(adapter.document.pages.first.decoded_content).to eq("10 10 m\n90 90 l\nS\n")
+      end
+
+      it "executes procedures defined through #{form}" do
+        program = "#{open} /m { moveto } bind def #{reopen} 10 10 m 90 90 lineto stroke end"
+        adapter = described_class.new(Eikogram::Ps.parse(program))
+        expect(adapter.document.pages.first.decoded_content).to eq("10 10 m\n90 90 l\nS\n")
+      end
+    end
+
+    context "when the guard finds an existing dictionary" do
+      let(:source) do
+        <<~PS
+          /D << /x 10 /m { moveto } >> def
+          90 90 /D where { pop } { /D 10 dict def } ifelse
+          D begin x x m lineto stroke end
+        PS
+      end
+
+      it "uses the original entries and removes the dictionary returned by where" do
+        expect(content).to eq("10 10 m\n90 90 l\nS\n")
+      end
+    end
+
+    context "when the guard checks for a built-in operator" do
+      let(:source) do
+        <<~PS
+          /moveto where { pop /D << /x 10 >> def } { /D << /x 50 >> def } ifelse
+          D begin x x moveto 90 90 lineto stroke end
+        PS
+      end
+
+      it "selects the branch for names in systemdict" do
+        expect(content).to eq("10 10 m\n90 90 l\nS\n")
+      end
+    end
+
+    context "with an alias for a readonly dictionary" do
+      let(:source) do
+        <<~PS
+          /D << /x 10 >> def /alias D readonly def
+          D /x 50 put alias begin /x 60 def x x moveto 90 90 lineto stroke end
+        PS
+      end
+
+      it "keeps the original entries and reports writes through both names" do
+        expect(content).to eq("10 10 m\n90 90 l\nS\n")
+        expect(projection.warnings.map(&:operator)).to include("put", "def")
+      end
+    end
+  end
+
   context "with a prolog in a named dictionary" do
     let(:source) do
       <<~PS

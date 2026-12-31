@@ -34,9 +34,11 @@ module Eikogram
 
           def initialize
             @values = []
-            @globaldict = {}
-            @userdict = {}
-            @dictionaries = [@globaldict, @userdict]
+            # The three permanent dictionaries are themselves accessible by
+            # name, including through load and where.
+            system = { "globaldict" => {}, "userdict" => {} }
+            system["systemdict"] = system
+            @dictionaries = [system, system["globaldict"], system["userdict"]]
             @bound_operators = {}.compare_by_identity
             # currentmatrix writes into a shared PostScript array. Keep its
             # contents by identity without mutating the immutable source model.
@@ -82,6 +84,9 @@ module Eikogram
 
           def push(value)
             @postfix = true
+            # The source literal is immutable. Each evaluation constructs a
+            # new dictionary whose references can then be shared by dup or def.
+            value = dictionary_value(value) if value.is_a?(Literals::Dictionary)
             @values << value
           end
 
@@ -114,7 +119,7 @@ module Eikogram
               @dictionaries << (dictionary.is_a?(Hash) ? dictionary : {})
               return
             when "end"
-              @dictionaries.pop if @dictionaries.size > 2
+              @dictionaries.pop if @dictionaries.size > 3
               return
             end
 
@@ -160,7 +165,11 @@ module Eikogram
             when "roll" then roll
             when "astore" then store_matrix
             when "currentdict" then result(@dictionaries.last)
-            when "def" then define_value
+            when "def", "put" then define_value(op.keyword)
+            when "load" then load_value
+            when "where" then find_dictionary
+            when "ifelse" then select_branch
+            when "readonly" then make_readonly
             else resolve_operator(op)
             end
           end
@@ -277,24 +286,63 @@ module Eikogram
             :consumed
           end
 
-          def lookup(name)
+          def containing_dictionary(name)
             @dictionaries.reverse_each do |dictionary|
-              next unless dictionary.key?(name)
-
-              # An unresolved assignment blocks older definitions. A built-in
-              # such as /fill /fill load def can still use its typed operator.
-              value = dictionary[name]
-              return if value == :unsupported && Eikogram::Ps::Model::Operators[name]
-
-              return value
+              return dictionary if dictionary.key?(name)
             end
             nil
           end
 
+          def lookup(name)
+            value = containing_dictionary(name)&.fetch(name)
+            # An unresolved assignment blocks older definitions. A built-in
+            # such as /fill /fill load def can still use its typed operator.
+            return if value == :unsupported && Eikogram::Ps::Model::Operators[name]
+
+            value
+          end
+
+          def load_value
+            key = pop
+            value = lookup(key.value) if key.is_a?(Literals::Name)
+            result(value || :unsupported)
+          end
+
+          # where returns the containing dictionary and true, or just false.
+          def find_dictionary
+            key = pop
+            return result(:unsupported) unless key.is_a?(Literals::Name)
+
+            dictionary = containing_dictionary(key.value)
+            dictionary ||= @dictionaries.first if Eikogram::Ps::Model::Operators[key.value]
+            push(dictionary) if dictionary
+            push(!dictionary.nil?)
+            :consumed
+          end
+
+          # PostScript name keys are strings. Store the access flag with the
+          # entries so aliases and save/restore see the same permissions.
+          def make_readonly
+            return unless peek.is_a?(Hash)
+
+            peek[:readonly] = true
+            :consumed
+          end
+
+          def select_branch
+            alternative = pop
+            consequent = pop
+            condition = pop
+            return unless consequent.is_a?(Literals::Procedure) && alternative.is_a?(Literals::Procedure)
+
+            case condition
+            when true then consequent
+            when false then alternative
+            end
+          end
+
           def resolve_name(name)
             case name
-            when "globaldict" then result(@globaldict)
-            when "userdict" then result(@userdict)
             when "bind" then bind_procedure
             when "array"
               result(pop_number == 6 ? Literals::ArrayLiteral.new(Array.new(6)) : nil)
@@ -315,21 +363,27 @@ module Eikogram
             result(destination)
           end
 
-          def define_value
-            value = pop
-            value = value.value if value.is_a?(Literals::Number)
-            # Keep literal arrays intact so the consuming operator validates
-            # them exactly as it would an inline operand.
-            unless saved_value?(value) || value.is_a?(Hash) || value.is_a?(Literals::ArrayLiteral) ||
-                value.is_a?(Literals::Procedure) ||
-                (value.is_a?(Numeric) && value.finite?)
-              value = nil
-            end
+          def define_value(keyword)
+            value = dictionary_value(pop)
             key = pop
-            return unless key.is_a?(Literals::Name) && key.literal?
+            dictionary = keyword == "put" ? pop : @dictionaries.last
+            return unless dictionary.is_a?(Hash) && key.is_a?(Literals::Name) && key.literal?
+            return if dictionary[:readonly]
 
-            @dictionaries.last[key.value] = value || :unsupported
-            :consumed if value
+            dictionary[key.value] = value
+            :consumed unless value == :unsupported
+          end
+
+          def dictionary_value(value)
+            if value.is_a?(Literals::Dictionary)
+              return value.entries.transform_values { |entry| dictionary_value(entry) }
+            end
+
+            value = value.value if value.is_a?(Literals::Number)
+            return value if saved_value?(value) || value.is_a?(Hash) || value.is_a?(Literals::ArrayLiteral) ||
+              value.is_a?(Literals::Procedure) || (value.is_a?(Numeric) && value.finite?)
+
+            :unsupported
           end
 
           def calculate(keyword)
