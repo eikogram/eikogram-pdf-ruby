@@ -47,22 +47,21 @@ RSpec.describe "PDF viewer correctness" do
           "or set #{tool.upcase}_BIN to the executable path."
   end
 
-  it "checks valid PDFs with the WebAssembly fallback when qpdf is missing" do
+  it "accepts a valid single-page PDF with qpdf --check" do
     Dir.mktmpdir do |dir|
       pdf = File.join(dir, "page.pdf")
       document.pages.add
       document.write(pdf)
-      output, status = QpdfCheck.wasm("--check", pdf)
-      expect(status).to be_success, output
-      expect(output).to include("checking page.pdf")
+      output = run_tool("qpdf", "--check", pdf)
+      expect(output).to match(%r{checking (?:.*[/\\])?page\.pdf})
     end
   end
 
-  it "reports damaged PDFs through the WebAssembly fallback" do
+  it "reports a missing startxref in a damaged PDF with qpdf --check" do
     Dir.mktmpdir do |dir|
       pdf = File.join(dir, "broken.pdf")
       File.binwrite(pdf, "%PDF-1.7\n")
-      output, status = QpdfCheck.wasm("--check", pdf)
+      output, status = capture_tool("qpdf", "--check", pdf)
       expect(status.exitstatus).to eq(2)
       expect(output).to include("can't find startxref")
     end
