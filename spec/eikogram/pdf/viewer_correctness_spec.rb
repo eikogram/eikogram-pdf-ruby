@@ -40,6 +40,9 @@ RSpec.describe "PDF viewer correctness" do
     output, status = capture_tool(tool, *args)
     expect(status).to be_success, "#{tool} exited with #{status.exitstatus}\n#{output}"
     output
+  rescue Errno::ENOENT
+    raise "Cannot find #{tool}. Install qpdf and MuPDF (see README.adoc, Running the specs) " \
+          "or set #{tool.upcase}_BIN to the executable path."
   end
 
   # MuPDF's -s 5 hashes the rendered RGB samples before PNG compression.
