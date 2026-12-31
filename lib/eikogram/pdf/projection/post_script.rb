@@ -122,7 +122,7 @@ module Eikogram
 
         def save_state(include_vm: false)
           # Only save/restore roll back definitions and writes to PostScript arrays.
-          dictionaries = @operands.dictionaries.map(&:dup) if include_vm
+          dictionaries = @operands.save_dictionaries if include_vm
           matrices = @operands.matrices.dup if include_vm
           state = State.new(@path.dup, @font, @matrix, dictionaries, matrices)
           @states << state
@@ -149,7 +149,7 @@ module Eikogram
           return unsupported(op, index) unless depth
 
           restore_state while @states.size > depth
-          @operands.dictionaries.replace(saved.dictionaries)
+          @operands.restore_dictionaries(saved.dictionaries)
           @operands.matrices.replace(saved.matrices)
         end
 

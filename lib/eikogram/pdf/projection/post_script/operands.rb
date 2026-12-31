@@ -27,7 +27,10 @@ module Eikogram
           })
           private_constant :CONSUMERS, :STACK_EFFECTS
 
-          attr_reader :dictionaries, :matrices
+          DictionarySnapshot = Data.define(:stack, :contents)
+          private_constant :DictionarySnapshot
+
+          attr_reader :matrices
 
           def initialize
             @values = []
@@ -40,6 +43,26 @@ module Eikogram
 
           def matrix_contents(value)
             @matrices.fetch(value, value)
+          end
+
+          # Closed dictionaries can still be reachable by name. Snapshot each
+          # object once, even when several names or stack entries refer to it.
+          def save_dictionaries
+            contents = {}.compare_by_identity
+            pending = @dictionaries + @values.grep(Hash)
+            until pending.empty?
+              dictionary = pending.pop
+              next if contents.key?(dictionary)
+
+              contents[dictionary] = dictionary.dup
+              dictionary.each_value { |value| pending << value if value.is_a?(Hash) }
+            end
+            DictionarySnapshot.new(@dictionaries.dup, contents)
+          end
+
+          def restore_dictionaries(snapshot)
+            snapshot.contents.each { |dictionary, entries| dictionary.replace(entries) }
+            @dictionaries.replace(snapshot.stack)
           end
 
           def push(value)
@@ -65,10 +88,21 @@ module Eikogram
           # saved state or matrix underneath its arguments for later use.
           def invalidate(op)
             @postfix = true
-            # Dictionary objects are unsupported, but local definitions
-            # must still leave scope at the matching end.
-            @dictionaries << {} if op.keyword == "begin"
-            @dictionaries.pop if op.keyword == "end" && @dictionaries.size > 1
+            # Track dictionary identity and scope even though the full
+            # dictionary operators are only partially supported.
+            case op.keyword
+            when "dict"
+              size = pop_number
+              return push(size && size >= 0 && size == size.to_i ? {} : :unsupported)
+            when "begin"
+              dictionary = pop
+              @dictionaries << (dictionary.is_a?(Hash) ? dictionary : {})
+              return
+            when "end"
+              @dictionaries.pop if @dictionaries.size > 1
+              return
+            end
+
             if op.keyword == "clear"
               @values.clear
             elsif op.class.consumes
@@ -224,13 +258,21 @@ module Eikogram
 
           def lookup(name)
             @dictionaries.reverse_each do |dictionary|
-              return dictionary[name] if dictionary.key?(name)
+              next unless dictionary.key?(name)
+
+              # An unresolved assignment blocks older definitions. A built-in
+              # such as /fill /fill load def can still use its typed operator.
+              value = dictionary[name]
+              return if value == :unsupported && Eikogram::Ps::Model::Operators[name]
+
+              return value
             end
             nil
           end
 
           def resolve_name(name)
             case name
+            when "userdict" then result(@dictionaries.first)
             when "bind" then bind_procedure
             when "array"
               result(pop_number == 6 ? Literals::ArrayLiteral.new(Array.new(6)) : nil)
@@ -256,17 +298,16 @@ module Eikogram
             value = value.value if value.is_a?(Literals::Number)
             # Keep literal arrays intact so the consuming operator validates
             # them exactly as it would an inline operand.
-            unless saved_value?(value) || value.is_a?(Literals::ArrayLiteral) || value.is_a?(Literals::Procedure) ||
+            unless saved_value?(value) || value.is_a?(Hash) || value.is_a?(Literals::ArrayLiteral) ||
+                value.is_a?(Literals::Procedure) ||
                 (value.is_a?(Numeric) && value.finite?)
               value = nil
             end
             key = pop
             return unless key.is_a?(Literals::Name) && key.literal?
 
-            return unless value
-
-            @dictionaries.last[key.value] = value
-            :consumed
+            @dictionaries.last[key.value] = value || :unsupported
+            :consumed if value
           end
 
           def calculate(keyword)

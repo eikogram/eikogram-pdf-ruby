@@ -717,6 +717,84 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
     end
   end
 
+  context "with numeric definitions in persistent dictionaries" do
+    {
+      "userdict" => "userdict begin /a 10 def end a a moveto 90 90 lineto stroke",
+      "a reopened dictionary" => "/D 10 dict def D begin /a 10 def end D begin a a moveto 90 90 lineto stroke end",
+    }.each do |scope, program|
+      it "keeps the path origin defined in #{scope}" do
+        adapter = described_class.new(Eikogram::Ps.parse(program))
+        expect(adapter.document.pages.first.decoded_content).to eq("10 10 m\n90 90 l\nS\n")
+      end
+    end
+  end
+
+  context "with a prolog in a named dictionary" do
+    let(:source) do
+      <<~PS
+        /mpldict 11 dict def mpldict begin
+        /_d { bind def } bind def
+        /m { moveto } _d /l { lineto } _d /cl { closepath } _d
+        end
+        mpldict begin 10 10 m 90 10 l 90 90 l cl fill end
+      PS
+    end
+
+    it "runs the prolog procedures when the drawing reopens the dictionary" do
+      expect(content).to eq("10 10 m\n90 10 l\n90 90 l\nh\nf\n")
+    end
+  end
+
+  context "with a saved dictionary and an alias" do
+    let(:source) do
+      <<~PS
+        /D 10 dict def /other D def
+        D begin /a 10 def end
+        save other begin /a 20 def end D begin a a moveto 30 30 lineto stroke end restore
+        other begin a a moveto 90 90 lineto stroke end
+      PS
+    end
+
+    it "rolls back writes through either name when the dictionary is closed" do
+      expect(content).to eq("q\n20 20 m\n30 30 l\nS\nQ\n10 10 m\n90 90 l\nS\n")
+    end
+  end
+
+  context "with a procedure installed through userdict" do
+    let(:source) { "userdict begin /m { moveto } def end 1 1 m 5 5 lineto stroke" }
+
+    it "finds the procedure after end" do
+      expect(content).to eq("1 1 m\n5 5 l\nS\n")
+    end
+  end
+
+  context "with an unresolved numeric redefinition" do
+    let(:source) { "/x 10 def /x currentlinewidth def x x moveto 50 50 lineto stroke" }
+
+    it "warns at both uses and skips the move instead of reusing the old number" do
+      expect(content).to eq("50 50 l\nS\n")
+      expect(projection.warnings.map(&:operator)).to end_with(%w[x x moveto])
+    end
+  end
+
+  context "with an unresolved procedure redefinition" do
+    let(:source) { "/p { stroke } def /p /fill load def 0 0 moveto 9 0 lineto 9 9 lineto p" }
+
+    it "warns at the call instead of executing the old stroke" do
+      expect(content).to be_empty
+      expect(projection.warnings.map(&:operator)).to end_with(["p"])
+    end
+  end
+
+  context "with an unresolved argument assigned inside a procedure" do
+    let(:source) { "/w 5 def /box { /w exch def 0 0 moveto w 0 lineto stroke } def 40 box currentlinewidth box" }
+
+    it "draws only the first line and warns at the unresolved width" do
+      expect(content).to eq("0 0 m\n40 0 l\nS\n0 0 m\nS\n")
+      expect(projection.warnings.map(&:operator)).to end_with(%w[w lineto])
+    end
+  end
+
   context "with an unresolved definition of a built-in" do
     let(:source) { "/fill /fill load def 0 0 moveto 90 0 lineto 90 90 lineto fill" }
 
