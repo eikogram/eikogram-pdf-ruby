@@ -41,10 +41,7 @@ module Eikogram
           def append(wire, dc)
             matrix = dc.transform
             case wire
-            when Records::LineTo
-              continue([point(wire.origin)], dc, matrix, false)
             when Records::CloseFigure then close_figure(matrix)
-            when Records::PolyPolygon, Records::PolyPolygon16 then figures(wire, matrix, closed: true)
             when Records::PolyPolyline, Records::PolyPolyline16 then figures(wire, matrix, closed: false)
             when Records::PolylineTo, Records::PolylineTo16 then continue(points(wire), dc, matrix, false)
             when Records::PolyDraw, Records::PolyDraw16 then poly_draw(wire, dc, matrix)
@@ -59,9 +56,12 @@ module Eikogram
               dc.position = point(wire.origin)
               move(dc.position, matrix)
               :move
+            when Records::LineTo then continue([point(wire.origin)], dc, matrix, false)
+            when Records::Ellipse then ellipse(wire.rcl_box, matrix)
             when Records::Rectangle
               rectangle(wire.rcl_box, matrix)
               :closed
+            when Records::PolyPolygon, Records::PolyPolygon16 then figures(wire, matrix, closed: true)
             when Records::Polygon, Records::Polygon16 then figure(points(wire), matrix, closed: true)
             when Records::Polyline, Records::Polyline16 then figure(points(wire), matrix)
             when Records::PolyBezier, Records::PolyBezier16 then figure(points(wire), matrix, curve: true)
@@ -171,6 +171,27 @@ module Eikogram
             add(:close, [], matrix) if closed
             @connected = false
             closed ? :closed : :open
+          end
+
+          def ellipse(box, matrix)
+            left = box.left.to_i
+            top = box.top.to_i
+            right = box.right.to_i
+            bottom = box.bottom.to_i
+            return :move if left == right || top == bottom
+
+            cx = (left + right) / 2.0
+            cy = (top + bottom) / 2.0
+            # Cubic control offsets for a quarter turn, in logical coordinates.
+            k = 4 * (Math.sqrt(2) - 1) / 3
+            dx = (right - cx) * k
+            dy = (bottom - cy) * k
+            figure([[right, cy],
+                    [right, cy - dy], [cx + dx, top], [cx, top],
+                    [cx - dx, top], [left, cy - dy], [left, cy],
+                    [left, cy + dy], [cx - dx, bottom], [cx, bottom],
+                    [cx + dx, bottom], [right, cy + dy], [right, cy]],
+                   matrix, closed: true, curve: true)
           end
 
           def figures(wire, matrix, closed:)

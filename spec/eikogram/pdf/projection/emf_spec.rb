@@ -38,7 +38,8 @@ RSpec.describe Pdfrb::Projection::Emf do
         expect(glyphs.last(9).map(&:first)).to eq(%w[0 11 22 33 44 55 0 11 22])
         expect(projection.document.fonts["Helvetica"]).to eq(:F1)
         expect(page.resources[:Font]).not_to be_nil
-        expect(projection.warnings.map(&:type_id).uniq).to eq([18, 54])
+        expect(content).to include("64 40 m\n76 40 l\nS\n", "70 34 m\n70 46 l\nS\n")
+        expect(projection.warnings.map(&:type_id).uniq).to eq([18])
       end
 
       it "offsets left, centered and right origins for top, baseline and bottom and honors TA_UPDATECP" do
@@ -301,6 +302,28 @@ RSpec.describe Pdfrb::Projection::Emf do
         expect(stream.scan(/^1 0 0 -1 (\d+) 60 cm$/).flatten).to eq(%w[26 16])
         expect(stream.scan(/^1 0 0 1 (-?\d+) 0 Tm$/).flatten).to eq(%w[0 -3 5 0 -3 5])
       end
+    end
+
+    it "strokes each standalone LineTo from the current position and advances it" do
+      stream = project(records::MoveToEx.new(origin: { x: 10, y: 10 }),
+                       records::LineTo.new(origin: { x: 90, y: 90 }), records::LineTo.new(origin: points.last))
+      expect(stream).to include("10 10 m\n90 90 l\nS\n", "90 90 m\n50 60 l\nS\n")
+    end
+
+    %w[PolyPolygon PolyPolygon16].each do |kind|
+      it "fills and strokes both #{kind} contours together" do
+        triangle = [points.first, points.last, { x: 10, y: 60 }]
+        vertices = triangle + triangle.reverse
+        fields = kind.end_with?("16") ? { apts: vertices } : { aptl: vertices }
+        polygons = records.const_get(kind).new(n_polys: 2, a_poly_counts: [3, 3], c_pts_total: 6, **fields)
+        expect(project(polygons)).to end_with("10 20 m\n50 60 l\n10 60 l\nh\n10 60 m\n50 60 l\n10 20 l\nh\nB*\nQ\n")
+      end
+    end
+
+    it "fills and strokes a closed ellipse inscribed in its box" do
+      ellipse = records::Ellipse.new(rcl_box: { left: 10, top: 20, right: 90, bottom: 60 })
+      stream = project(ellipse)
+      expect(stream).to include("90 40 m\n", "50 20 c\n", "10 40 c\n", "50 60 c\n", "90 40 c\nh\nB*\n")
     end
 
     describe "path brackets" do
@@ -634,8 +657,9 @@ RSpec.describe Pdfrb::Projection::Emf do
                    SetMapMode SetWindowOrgEx SetWindowExtEx SetViewportOrgEx SetViewportExtEx
                    CreateFontIndirectW SetTextAlign SetTextColor SetBkColor ExtTextOutA ExtTextOutW
                    SetPolyFillMode CreatePen ExtCreatePen CreateBrushIndirect SelectObject DeleteObject
-                   Rectangle Polygon Polygon16 Polyline Polyline16 PolyBezier PolyBezier16
-                   MoveToEx PolyBezierTo PolyBezierTo16 BeginPath EndPath CloseFigure AbortPath
+                   Rectangle Ellipse Polygon Polygon16 PolyPolygon PolyPolygon16 Polyline Polyline16
+                   MoveToEx LineTo PolyBezier PolyBezier16 PolyBezierTo PolyBezierTo16
+                   BeginPath EndPath CloseFigure AbortPath
                    FillPath StrokePath StrokeAndFillPath SelectClipPath IntersectClipRect ExcludeClipRect]
     Eikogram::Emf::Emr::Binary::Records::TYPE_TO_NAME.merge(999 => :Raw).each do |id, kind|
       next if supported.include?(kind)
