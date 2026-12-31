@@ -11,15 +11,34 @@ module Eikogram
         class Operands
           CONSUMERS = %w[
             moveto lineto curveto rmoveto rlineto rcurveto arc arcn
+            translate scale rotate concat setmatrix
             rectfill rectstroke rectclip setrgbcolor setcmykcolor setgray
             setlinewidth setlinecap setlinejoin setmiterlimit setdash
             findfont scalefont setfont show
           ].freeze
-          private_constant :CONSUMERS
+          # [inputs, outputs] for unsupported operators whose stack effects
+          # the parser leaves unspecified. Both coordinates need a slot so
+          # a following pop pop cannot discard a saved state or matrix.
+          STACK_EFFECTS = Ractor.make_shareable({
+            "setflat" => [1, 0],
+            "sethsbcolor" => [3, 0],
+            "currentpoint" => [0, 2],
+            "stringwidth" => [1, 2],
+          })
+          private_constant :CONSUMERS, :STACK_EFFECTS
+
+          attr_reader :names, :matrices
 
           def initialize
             @values = []
             @names = {}
+            # currentmatrix writes into a shared PostScript array. Keep its
+            # contents by identity without mutating the immutable source model.
+            @matrices = {}.compare_by_identity
+          end
+
+          def matrix_contents(value)
+            @matrices.fetch(value, value)
           end
 
           def push(value)
@@ -31,27 +50,49 @@ module Eikogram
             @values << [name, scale]
           end
 
-          # Unsupported operators can still produce operands. Keep their
-          # stack slots when the model declares the effect, otherwise
-          # discard the uncertain stack and require fresh operands.
+          # An unknown name may be a procedure or a setter, so its placeholder
+          # and unconsumed arguments can hide a save or currentmatrix result.
+          # Only recover at a restoration operator, never for ordinary operands.
+          def prepare_restore(type)
+            return unless %i[unsupported unknown_depth].include?(peek)
+
+            index = @values.rindex { |value| saved_value?(value) }
+            @values.slice!((index + 1)..) if index && matrix_contents(@values[index]).is_a?(type)
+          end
+
+          # A setter can consume operands without producing any. Keep the
+          # saved state or matrix underneath its arguments for later use.
           def invalidate(op)
             @postfix = true
-            if op.class.consumes && op.class.produces.to_i.positive?
-              @values.pop(op.class.consumes)
-              op.class.produces.times { @values << nil }
-            else
+            if op.keyword == "clear"
               @values.clear
+            elsif op.class.consumes
+              op.class.consumes.times { pop }
+              # The procedure can consume or produce any number of operands.
+              invalidate_stack if op.keyword == "forall"
+            else
+              # Variable arity: discard uncertain arguments up to a save.
+              discard_arguments
             end
+            op.class.produces.to_i.times { @values << :unsupported }
           end
 
           # Return a drawing operator, :consumed for an intermediate step,
           # or nil when the operator must be reported and skipped.
           def resolve(op)
             @invalid = false
+            if (effect = STACK_EFFECTS[op.keyword])
+              inputs, outputs = effect
+              inputs.times { pop }
+              outputs.times { push(:unsupported) }
+              return nil
+            end
+
             case op.visit_name
             when "add", "sub", "mul", "div" then calculate(op.keyword)
-            when "def" then define_number
-            when "unknown" then result(@names[op.keyword])
+            when "roll" then roll
+            when "def" then define_value
+            when "unknown" then result(@names[op.keyword] || :unsupported)
             when *CONSUMERS
               # A hand-built body can contain just the populated operators.
               # Only font selection still has a result to pass along then.
@@ -69,7 +110,8 @@ module Eikogram
           # Stack interface used by Model::Operator.from_operands. Finish
           # consuming the whole operator even if one operand is unresolved.
           def pop
-            value = @values.pop
+            value = @values.pop unless peek == :unknown_depth
+            value = nil if value == :unsupported
             @invalid = true if value.nil?
             value
           end
@@ -89,8 +131,47 @@ module Eikogram
 
           private
 
-          def define_number
-            value = pop_number
+          def discard_arguments
+            @values.pop until @values.empty? || saved_value?(peek)
+          end
+
+          # Keep saves available to restore and setmatrix, but do not let a
+          # dependent operator read past an unknown number of results.
+          def invalidate_stack
+            @postfix = true
+            discard_arguments
+            @values << :unknown_depth unless @values.empty?
+            nil
+          end
+
+          def roll
+            positions = pop_number
+            count = pop_number
+            return invalidate_stack if @invalid || !count.between?(0, @values.size)
+            return invalidate_stack unless count == count.to_i && positions == positions.to_i
+            return :consumed if count.zero?
+
+            count = count.to_i
+            operands = @values.last(count)
+            return invalidate_stack if operands.include?(:unknown_depth)
+
+            # PostScript rolls towards the top, Ruby rotates towards the front.
+            @values[-count, count] = operands.rotate!(-positions.to_i % count)
+            :consumed
+          end
+
+          def saved_value?(value)
+            value.is_a?(State) || matrix_contents(value).is_a?(Model::Matrix)
+          end
+
+          def define_value
+            value = pop
+            value = value.value if value.is_a?(Literals::Number)
+            # Keep literal arrays intact so the consuming operator validates
+            # them exactly as it would an inline operand.
+            unless saved_value?(value) || value.is_a?(Literals::ArrayLiteral) || (value.is_a?(Numeric) && value.finite?)
+              value = nil
+            end
             key = pop
             return unless key.is_a?(Literals::Name) && key.literal?
 
@@ -109,15 +190,14 @@ module Eikogram
                     when "mul" then left * right
                     when "div" then left / right
                     end
-            result(value)
+            result(value.finite? ? value : nil)
           end
 
           # An unresolved value still occupies a slot, so later consumers
           # cannot accidentally use a different operand from below it.
           def result(value)
-            value = nil unless value&.finite?
             push(value)
-            :consumed if value
+            :consumed if value && value != :unsupported
           end
         end
       end

@@ -107,6 +107,404 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
     expect(adapter.warnings).to be_empty
   end
 
+  context "with a translated EPS square" do
+    let(:source) do
+      <<~PS
+        %!PS-Adobe-3.0 EPSF-3.0
+        %%BoundingBox: 0 0 100 100
+        %%EndComments
+        gsave 50 50 translate 1 0 0 setrgbcolor 0 0 20 20 rectfill grestore
+        0 0 5 5 rectstroke
+      PS
+    end
+
+    it "moves the square to 50..70 and restores the original coordinates" do
+      expect(content).to eq(<<~CONTENT)
+        q
+        1 0 0 1 50 50 cm
+        1 0 0 rg
+        1 0 0 RG
+        0 0 20 20 re
+        f
+        Q
+        0 0 5 5 re
+        S
+      CONTENT
+      expect(projection.warnings).to be_empty
+      expect(Eikogram::Pdf::Lens.validate(bytes).valid).to be(true)
+    end
+  end
+
+  context "with save and restore around a translation" do
+    let(:source) { "save 50 50 translate 0 0 20 20 rectfill restore 0 0 10 10 rectfill" }
+
+    it "restores the page coordinates before painting the second square" do
+      expect(content).to eq(<<~CONTENT)
+        q
+        1 0 0 1 50 50 cm
+        0 0 20 20 re
+        f
+        Q
+        0 0 10 10 re
+        f
+      CONTENT
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with unsupported operators above a save object" do
+    {
+      "initclip" => %w[initclip],
+      "erasepage" => %w[erasepage],
+      "myproc" => %w[myproc],
+      "false setpacking" => %w[false setpacking],
+      "currentpacking" => %w[currentpacking],
+      "false setglobal" => %w[false setglobal],
+      "countdictstack" => %w[countdictstack],
+      "mark 10 cleartomark" => %w[mark cleartomark],
+      "(label) false charpath" => %w[false charpath],
+      "0 0 moveto currentpoint pop pop" => %w[currentpoint pop pop],
+      "(label) stringwidth pop pop" => %w[stringwidth pop pop],
+      "<< /PageSize [100 100] >> setpagedevice" => %w[setpagedevice],
+    }.each do |operators, warnings|
+      it "restores the coordinates after #{operators}" do
+        source = "save 50 50 translate #{operators} restore 0 0 10 10 rectfill"
+        adapter = described_class.new(Eikogram::Ps.parse(source))
+        expect(adapter.document.pages.first.decoded_content).to eq("q\n1 0 0 1 50 50 cm\nQ\n0 0 10 10 re\nf\n")
+        expect(adapter.warnings.map(&:operator)).to eq(warnings)
+      end
+    end
+
+    let(:source) do
+      "save 50 50 translate 1 setflat 0 0 20 20 rectfill restore 0 0 10 10 rectfill"
+    end
+
+    it "consumes the flatness operand and restores before the second square" do
+      expect(content).to eq("q\n1 0 0 1 50 50 cm\n0 0 20 20 re\nf\nQ\n0 0 10 10 re\nf\n")
+      expect(projection.warnings.map(&:operator)).to eq(%w[setflat])
+    end
+
+    context "with a colour setter whose model omits its input count" do
+      let(:source) { "save 2 2 scale 1 0 0 sethsbcolor restore 0 0 10 10 rectfill" }
+
+      it "consumes all three colour components above the save" do
+        expect(content).to eq("q\n2 0 0 2 0 0 cm\nQ\n0 0 10 10 re\nf\n")
+        expect(projection.warnings.map(&:operator)).to eq(%w[sethsbcolor])
+      end
+    end
+
+    context "with a dictionary scope" do
+      let(:source) { "save 2 2 scale 1 dict begin end restore 0 0 10 10 rectfill" }
+
+      it "keeps the save underneath the dictionary" do
+        expect(content).to eq("q\n2 0 0 2 0 0 cm\nQ\n0 0 10 10 re\nf\n")
+        expect(projection.warnings.map(&:operator)).to eq(%w[dict begin end])
+      end
+    end
+  end
+
+  context "with an unsupported setter above a saved matrix" do
+    let(:source) { "matrix currentmatrix 50 50 translate true setoverprint setmatrix 0 0 1 1 rectfill" }
+
+    it "consumes the boolean and leaves the matrix available to setmatrix" do
+      expect(content).to eq("1 0 0 1 50 50 cm\n1 0 0 1 -50 -50 cm\n0 0 1 1 re\nf\n")
+      expect(projection.warnings.map(&:operator)).to eq(%w[true setoverprint])
+    end
+  end
+
+  context "when grestore reaches a save boundary" do
+    let(:source) { "save 50 50 translate grestore 3 3 translate restore 0 0 1 1 rectfill" }
+
+    it "returns to the saved coordinates and keeps the save available for restore" do
+      expect(content).to eq(<<~CONTENT)
+        q
+        1 0 0 1 50 50 cm
+        Q
+        q
+        1 0 0 1 3 3 cm
+        Q
+        0 0 1 1 re
+        f
+      CONTENT
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with a matrix saved on the operand stack" do
+    let(:source) do
+      "matrix currentmatrix 50 50 translate 0 0 20 20 rectfill setmatrix 0 0 10 10 rectfill"
+    end
+
+    it "undoes the translation before painting the second square" do
+      expect(content).to eq(<<~CONTENT)
+        1 0 0 1 50 50 cm
+        0 0 20 20 re
+        f
+        1 0 0 1 -50 -50 cm
+        0 0 10 10 re
+        f
+      CONTENT
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with a named currentmatrix destination" do
+    let(:source) do
+      <<~PS
+        /m matrix def
+        gsave 50 50 translate m currentmatrix pop grestore
+        m concat 0 0 20 20 rectfill
+      PS
+    end
+
+    it "retains the captured translation for concat after the result is popped" do
+      expect(content).to eq(<<~CONTENT)
+        q
+        1 0 0 1 50 50 cm
+        Q
+        1 0 0 1 50 50 cm
+        0 0 20 20 re
+        f
+      CONTENT
+    end
+
+    context "when a literal destination has multiple names" do
+      let(:source) do
+        <<~PS
+          /m [1 0 0 1 80 90] def /alias m def
+          /captured m currentmatrix def
+          2 3 scale /again captured currentmatrix def
+          5 7 translate alias setmatrix 0 0 10 10 rectfill
+        PS
+      end
+
+      it "writes through the returned destination so setmatrix sees the update through an alias" do
+        expect(content).to eq("2 0 0 3 0 0 cm\n1 0 0 1 5 7 cm\n1 0 0 1 -5 -7 cm\n0 0 10 10 re\nf\n")
+        expect(projection.warnings).to be_empty
+      end
+    end
+
+    context "with two initially equal destinations across save and restore" do
+      let(:source) do
+        <<~PS
+          /a matrix def /b matrix def
+          save 5 7 translate /captured a currentmatrix def
+          a concat b concat restore
+          a concat 0 0 10 10 rectfill
+        PS
+      end
+
+      it "updates only the destination and rolls back the write on restore" do
+        expect(content).to eq(<<~CONTENT)
+          q
+          1 0 0 1 5 7 cm
+          1 0 0 1 5 7 cm
+          1 0 0 1 0 0 cm
+          Q
+          1 0 0 1 0 0 cm
+          0 0 10 10 re
+          f
+        CONTENT
+        expect(projection.warnings).to be_empty
+      end
+    end
+  end
+
+  context "with an unknown operator above a saved matrix" do
+    let(:source) { "matrix currentmatrix 50 50 translate initclip setmatrix 0 0 10 10 rectfill" }
+
+    it "resets the matrix before painting and still reports the unknown operator" do
+      expect(content).to eq("1 0 0 1 50 50 cm\n1 0 0 1 -50 -50 cm\n0 0 10 10 re\nf\n")
+      expect(projection.warnings.map(&:operator)).to eq(%w[initclip])
+    end
+  end
+
+  context "with a discarded save object" do
+    let(:source) { "save 2 2 scale pop initclip restore 0 0 10 10 rectfill" }
+
+    it "does not restore a save that is no longer on the operand stack" do
+      expect(content).to eq("q\n2 0 0 2 0 0 cm\n0 0 10 10 re\nf\nQ\n")
+      expect(projection.warnings.map(&:operator)).to eq(%w[pop initclip restore])
+    end
+  end
+
+  context "with a saved matrix above a save object" do
+    let(:source) do
+      "save 2 2 scale matrix currentmatrix 5 6 translate initclip restore setmatrix " \
+        "0 0 10 10 rectfill restore 0 0 10 10 rectfill"
+    end
+
+    it "keeps the matrix for setmatrix when the first restore cannot reach the save" do
+      expect(content).to eq(<<~CONTENT)
+        q
+        2 0 0 2 0 0 cm
+        1 0 0 1 5 6 cm
+        1 0 0 1 -5 -6 cm
+        0 0 10 10 re
+        f
+        Q
+        0 0 10 10 re
+        f
+      CONTENT
+      expect(projection.warnings.map(&:operator)).to eq(%w[initclip restore])
+    end
+  end
+
+  context "with named saves and nested graphics states" do
+    let(:source) do
+      <<~PS
+        2 3 scale /original matrix currentmatrix def
+        /saved save def 5 7 translate gsave 2 2 scale saved restore
+        10 20 translate 1 setgray original setmatrix 0 0 10 10 rectfill
+      PS
+    end
+
+    it "unwinds to the matching save and resets only the matrix at setmatrix" do
+      expect(content).to eq(<<~CONTENT)
+        2 0 0 3 0 0 cm
+        q
+        1 0 0 1 5 7 cm
+        q
+        2 0 0 2 0 0 cm
+        Q
+        Q
+        1 0 0 1 10 20 cm
+        1 g
+        1 G
+        1 0 0 1 -10 -20 cm
+        0 0 10 10 re
+        f
+      CONTENT
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with invalid restoration operands" do
+    let(:source) { "gsave 3 4 translate restore [1 2] setmatrix 0 0 10 10 rectfill grestore" }
+
+    it "warns without popping an unrelated graphics state or applying an invalid matrix" do
+      expect(content).to eq("q\n1 0 0 1 3 4 cm\n0 0 10 10 re\nf\nQ\n")
+      expect(projection.warnings.map(&:operator)).to eq(%w[restore setmatrix])
+    end
+  end
+
+  context "with a named literal matrix" do
+    let(:source) { "/m [1 0 0 1 50 50] def m concat 0 0 20 20 rectfill" }
+
+    it "translates the square to 50..70 without warnings" do
+      expect(content).to eq("1 0 0 1 50 50 cm\n0 0 20 20 re\nf\n")
+      expect(projection.warnings).to be_empty
+    end
+
+    context "when the array has too few entries" do
+      let(:source) { "/m [1 0 0 1] def m concat 0 0 20 20 rectfill" }
+
+      it "reports the invalid matrix at concat and leaves the coordinates unchanged" do
+        expect(content).to eq("0 0 20 20 re\nf\n")
+        expect(projection.warnings.map(&:operator)).to eq(%w[concat])
+      end
+    end
+  end
+
+  context "with successive coordinate transformations" do
+    let(:source) do
+      <<~PS
+        1 1 add 2 scale 90 rotate [1 0.5 -1 1 60 5] concat
+        0 0 moveto 20 0 lineto 0 20 lineto closepath fill
+      PS
+    end
+
+    it "scales, rotates counterclockwise in degrees and concatenates in source order" do
+      matrices = content.lines.grep(/ cm$/).map { |line| line.split.take(6).map(&:to_f) }
+      expect(matrices.size).to eq(3)
+      expect(matrices[0]).to eq([2, 0, 0, 2, 0, 0])
+      expect(matrices[1].map { |v| v.round(10) }).to eq([0, 1, -1, 0, 0, 0])
+      expect(matrices[2]).to eq([1, 0.5, -1, 1, 60, 5])
+      expect(content).to end_with("0 0 m\n20 0 l\n0 20 l\nh\nf\n")
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with a transform during path construction" do
+    let(:source) { "10 20 moveto 5 8 translate 2 3 rlineto stroke" }
+
+    it "keeps the existing point fixed on the page" do
+      expect(content).to eq("1 0 0 1 5 8 cm\n5 12 m\n7 15 l\nS\n")
+    end
+  end
+
+  context "with unresolved transforms" do
+    let(:source) { "missing 2 scale [1 2 3] concat 0 0 20 20 rectfill" }
+
+    it "warns and continues without changing the coordinate system" do
+      expect(content).to eq("0 0 20 20 re\nf\n")
+      expect(projection.warnings.map(&:operator)).to eq(%w[missing scale concat])
+    end
+  end
+
+  context "with roll before a drawing operator" do
+    let(:source) { "20 30 50 60 4 2 roll rectfill" }
+
+    it "swaps the rectangle's origin and dimensions" do
+      expect(content).to eq("50 60 20 30 re\nf\n")
+      expect(projection.warnings).to be_empty
+    end
+
+    context "with translation operands" do
+      let(:source) { "50 10 2 1 roll translate 0 0 20 20 rectfill" }
+
+      it "translates the square using the reordered coordinates" do
+        expect(content).to eq("1 0 0 1 10 50 cm\n0 0 20 20 re\nf\n")
+        expect(projection.warnings).to be_empty
+      end
+    end
+
+    context "with colour components" do
+      let(:source) { "1 0 0 3 1 roll setrgbcolor 0 0 20 20 rectfill" }
+
+      it "rotates the red component into the green position" do
+        expect(content).to eq("0 1 0 rg\n0 1 0 RG\n0 0 20 20 re\nf\n")
+        expect(projection.warnings).to be_empty
+      end
+    end
+
+    context "with a computed count and a negative shift" do
+      let(:source) { "10 20 30 40 1 2 add -4 roll rectfill" }
+
+      it "rotates only the top three values and wraps the shift" do
+        expect(content).to eq("10 30 40 20 re\nf\n")
+        expect(projection.warnings).to be_empty
+      end
+    end
+
+    context "when the count exceeds the available operands" do
+      let(:source) { "50 10 3 1 roll translate 0 0 20 20 rectfill" }
+
+      it "warns instead of translating with the original values" do
+        expect(content).to eq("0 0 20 20 re\nf\n")
+        expect(projection.warnings.map(&:operator)).to eq(%w[roll translate])
+      end
+    end
+  end
+
+  context "with unknown procedure results from forall" do
+    let(:source) { "10 20 [50 60] { } forall translate 0 0 20 20 rectfill" }
+
+    it "skips the dependent translation and paints with fresh operands" do
+      expect(content).to eq("0 0 20 20 re\nf\n")
+      expect(projection.warnings.map(&:operator)).to eq(%w[forall translate])
+    end
+
+    context "with a saved state underneath the operands" do
+      let(:source) { "save 2 2 scale 10 20 [50 60] { } forall translate restore 0 0 20 20 rectfill" }
+
+      it "prevents the skipped translation from consuming the save" do
+        expect(content).to eq("q\n2 0 0 2 0 0 cm\nQ\n0 0 20 20 re\nf\n")
+        expect(projection.warnings.map(&:operator)).to eq(%w[forall translate])
+      end
+    end
+  end
+
   context "with arithmetic operands" do
     let(:source) do
       <<~PS
