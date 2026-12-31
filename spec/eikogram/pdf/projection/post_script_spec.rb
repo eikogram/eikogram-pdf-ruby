@@ -152,6 +152,62 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
     end
   end
 
+  context "with unsupported operators above a save object" do
+    let(:source) do
+      "save 50 50 translate 1 setflat 0 0 20 20 rectfill restore 0 0 10 10 rectfill"
+    end
+
+    it "consumes the flatness operand and restores before the second square" do
+      expect(content).to eq("q\n1 0 0 1 50 50 cm\n0 0 20 20 re\nf\nQ\n0 0 10 10 re\nf\n")
+      expect(projection.warnings.map(&:operator)).to eq(%w[setflat])
+    end
+
+    context "with a colour setter whose model omits its input count" do
+      let(:source) { "save 2 2 scale 1 0 0 sethsbcolor restore 0 0 10 10 rectfill" }
+
+      it "consumes all three colour components above the save" do
+        expect(content).to eq("q\n2 0 0 2 0 0 cm\nQ\n0 0 10 10 re\nf\n")
+        expect(projection.warnings.map(&:operator)).to eq(%w[sethsbcolor])
+      end
+    end
+
+    context "with a dictionary scope" do
+      let(:source) { "save 2 2 scale 1 dict begin end restore 0 0 10 10 rectfill" }
+
+      it "keeps the save underneath the dictionary" do
+        expect(content).to eq("q\n2 0 0 2 0 0 cm\nQ\n0 0 10 10 re\nf\n")
+        expect(projection.warnings.map(&:operator)).to eq(%w[dict begin end])
+      end
+    end
+  end
+
+  context "with an unsupported setter above a saved matrix" do
+    let(:source) { "matrix currentmatrix 50 50 translate true setoverprint setmatrix 0 0 1 1 rectfill" }
+
+    it "consumes the boolean and leaves the matrix available to setmatrix" do
+      expect(content).to eq("1 0 0 1 50 50 cm\n1 0 0 1 -50 -50 cm\n0 0 1 1 re\nf\n")
+      expect(projection.warnings.map(&:operator)).to eq(%w[true setoverprint])
+    end
+  end
+
+  context "when grestore reaches a save boundary" do
+    let(:source) { "save 50 50 translate grestore 3 3 translate restore 0 0 1 1 rectfill" }
+
+    it "returns to the saved coordinates and keeps the save available for restore" do
+      expect(content).to eq(<<~CONTENT)
+        q
+        1 0 0 1 50 50 cm
+        Q
+        q
+        1 0 0 1 3 3 cm
+        Q
+        0 0 1 1 re
+        f
+      CONTENT
+      expect(projection.warnings).to be_empty
+    end
+  end
+
   context "with a matrix saved on the operand stack" do
     let(:source) do
       "matrix currentmatrix 50 50 translate 0 0 20 20 rectfill setmatrix 0 0 10 10 rectfill"

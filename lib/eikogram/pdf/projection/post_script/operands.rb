@@ -16,7 +16,10 @@ module Eikogram
             setlinewidth setlinecap setlinejoin setmiterlimit setdash
             findfont scalefont setfont show
           ].freeze
-          private_constant :CONSUMERS
+          # The parser treats setflat as an unknown name and registers
+          # sethsbcolor with zero inputs. Both setters leave no result.
+          SETTER_INPUTS = { "setflat" => 1, "sethsbcolor" => 3 }.freeze
+          private_constant :CONSUMERS, :SETTER_INPUTS
 
           attr_reader :names
 
@@ -34,23 +37,30 @@ module Eikogram
             @values << [name, scale]
           end
 
-          # Unsupported operators can still produce operands. Keep their
-          # stack slots when the model declares the effect, otherwise
-          # discard the uncertain stack and require fresh operands.
+          # A setter can consume operands without producing any. Keep the
+          # saved state or matrix underneath its arguments for later use.
           def invalidate(op)
             @postfix = true
-            if op.class.consumes && op.class.produces.to_i.positive?
-              @values.pop(op.class.consumes)
-              op.class.produces.times { @values << nil }
-            else
+            if op.keyword == "clear"
               @values.clear
+            elsif op.class.consumes
+              @values.pop(op.class.consumes)
+            else
+              # Variable arity: discard uncertain arguments up to a save.
+              @values.pop until @values.empty? || peek.is_a?(State) || peek.is_a?(Model::Matrix)
             end
+            op.class.produces.to_i.times { @values << nil }
           end
 
           # Return a drawing operator, :consumed for an intermediate step,
           # or nil when the operator must be reported and skipped.
           def resolve(op)
             @invalid = false
+            if (count = SETTER_INPUTS[op.keyword])
+              @values.pop(count)
+              return nil
+            end
+
             case op.visit_name
             when "add", "sub", "mul", "div" then calculate(op.keyword)
             when "def" then define_value

@@ -73,7 +73,7 @@ module Eikogram
           when "fill", "eofill", "stroke", "clip", "eoclip" then paint(op.keyword)
           when "rectfill", "rectstroke", "rectclip" then rectangle(op, index)
           when "gsave" then save_state
-          when "grestore" then @states.empty? ? unsupported(op, index) : restore_state
+          when "grestore" then @states.empty? ? unsupported(op, index) : restore_state(grestore: true)
           when "matrix" then @operands.push(Model::Matrix.identity)
           when "currentmatrix" then current_matrix(op, index)
           when "translate", "scale", "rotate", "concat", "setmatrix" then transform(op, index)
@@ -105,12 +105,16 @@ module Eikogram
           state
         end
 
-        def restore_state
-          state = @states.pop
-          @path = state.path
+        def restore_state(grestore: false)
+          state = @states.last
+          # grestore resets to a save boundary without consuming the save.
+          keep = grestore && state.names
+          @states.pop unless keep
+          @path = keep ? state.path.dup : state.path
           @font = state.font
           @matrix = state.matrix
           canvas.emit_op(Content::Operator::RestoreGraphicsState)
+          canvas.save_graphics_state if keep
         end
 
         def restore_saved_state(op, index)
