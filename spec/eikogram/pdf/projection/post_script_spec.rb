@@ -531,6 +531,83 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
     end
   end
 
+  context "with bound path procedures" do
+    let(:source) do
+      <<~PS
+        %!PS-Adobe-3.0 EPSF-3.0
+        %%BoundingBox: 0 0 100 100
+        %%EndComments
+        /m { moveto } bind def /l { lineto } bind def
+        /h { closepath } bind def /f { fill } bind def
+        newpath 10 10 m 90 10 l 90 90 l h f
+      PS
+    end
+
+    it_behaves_like "a single-page projection", [0, 0, 100, 100]
+
+    it "consumes the caller's coordinates and fills the triangle" do
+      expect(content).to eq("10 10 m\n90 10 l\n90 90 l\nh\nf\n")
+    end
+  end
+
+  context "with a procedure returning a distance" do
+    let(:source) do
+      <<~PS
+        /inch { 72 mul } def
+        /Helvetica findfont 0.5 inch scalefont setfont
+        0.25 inch 1 inch moveto (Hi) show
+      PS
+    end
+
+    it "uses the returned points for the font size and both coordinates" do
+      expect(content).to include("1 0 0 1 18 72 Tm\n/F1 36 Tf\n(Hi) Tj")
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with a Cairo-style prolog and a nested drawing procedure" do
+    let(:source) do
+      <<~PS
+        /q { gsave } bind def /Q { grestore } bind def
+        /cm { 6 array astore concat } bind def
+        /m { moveto } bind def /l { lineto } bind def
+        /c { curveto } bind def /S { stroke } bind def
+        /outline { 1 2 m 3 4 l 5 6 7 8 9 10 c S } def
+        q 1 0 0 -1 0 721 cm outline Q
+        outline
+      PS
+    end
+
+    it "replays the same path inside and outside the flipped coordinate system" do
+      path = "1 2 m\n3 4 l\n5 6 7 8 9 10 c\nS\n"
+      expect(content).to eq("q\n1 0 0 -1 0 721 cm\n#{path}Q\n#{path}")
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with a procedure redefined after save" do
+    let(:source) do
+      <<~PS
+        /paint { rectfill } def
+        /saved save def /paint { rectstroke } def
+        1 2 3 4 paint saved restore 5 6 7 8 paint
+      PS
+    end
+
+    it "uses the restored definition even when the parser saw the newer body" do
+      expect(content).to eq("q\n1 2 3 4 re\nS\nQ\n5 6 7 8 re\nf\n")
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with a recursive procedure" do
+    let(:source) { "/again { again } def again" }
+
+    it "bounds execution and reports the top-level call site" do
+      expect(projection.warnings).to eq([described_class::UnsupportedOperator.new(operator: "again", body_index: 3)])
+    end
+  end
+
   context "with numeric definitions" do
     let(:source) { "/a 10 def a a moveto /b a 2 mul 5 add def b a lineto stroke" }
 

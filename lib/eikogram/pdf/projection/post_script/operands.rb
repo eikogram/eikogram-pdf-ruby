@@ -77,7 +77,7 @@ module Eikogram
             op.class.produces.to_i.times { @values << :unsupported }
           end
 
-          # Return a drawing operator, :consumed for an intermediate step,
+          # Return an operator or procedure, :consumed for an intermediate step,
           # or nil when the operator must be reported and skipped.
           def resolve(op)
             @invalid = false
@@ -91,8 +91,9 @@ module Eikogram
             case op.visit_name
             when "add", "sub", "mul", "div" then calculate(op.keyword)
             when "roll" then roll
+            when "astore" then store_matrix
             when "def" then define_value
-            when "unknown" then result(@names[op.keyword] || :unsupported)
+            when "unknown", "invoke_procedure" then resolve_name(op.keyword)
             when *CONSUMERS
               # A hand-built body can contain just the populated operators.
               # Only font selection still has a result to pass along then.
@@ -164,12 +165,43 @@ module Eikogram
             value.is_a?(State) || matrix_contents(value).is_a?(Model::Matrix)
           end
 
+          # Nested calls can be bare names. Look up both forms at execution
+          # time so redefinition and restore affect subsequent calls.
+          def resolve_name(name)
+            value = @names[name]
+            return value if value.is_a?(Literals::Procedure)
+            return result(value) if @names.key?(name)
+
+            case name
+            when "bind"
+              # Built-ins are already typed operators. Leave the body for def.
+              :consumed if peek.is_a?(Literals::Procedure)
+            when "array"
+              result(pop_number == 6 ? Literals::ArrayLiteral.new(Array.new(6)) : nil)
+            else result(:unsupported)
+            end
+          end
+
+          # Cairo's cm builds a matrix from six numbers with 6 array astore.
+          # As for currentmatrix, preserve the identity of the destination.
+          def store_matrix
+            destination = pop
+            return invalidate_stack unless destination.is_a?(Literals::ArrayLiteral) && destination.length == 6
+
+            entries = Array.new(6) { pop_number }.reverse
+            return result(nil) if @invalid
+
+            @matrices[destination] = Model::Matrix.new(*entries)
+            result(destination)
+          end
+
           def define_value
             value = pop
             value = value.value if value.is_a?(Literals::Number)
             # Keep literal arrays intact so the consuming operator validates
             # them exactly as it would an inline operand.
-            unless saved_value?(value) || value.is_a?(Literals::ArrayLiteral) || (value.is_a?(Numeric) && value.finite?)
+            unless saved_value?(value) || value.is_a?(Literals::ArrayLiteral) || value.is_a?(Literals::Procedure) ||
+                (value.is_a?(Numeric) && value.finite?)
               value = nil
             end
             key = pop

@@ -3,7 +3,7 @@
 module Eikogram
   module Pdf
     module Projection
-      # Draw the top-level painting operators of an Eikogram::Ps::Model::Program.
+      # Draw the painting operators of an Eikogram::Ps::Model::Program.
       # PostScript uses PDF points and an upward y axis. Without DSC bounds,
       # use the same Letter page as Document::Pages#add.
       class PostScript < Base
@@ -28,14 +28,9 @@ module Eikogram
           @path = Path.new
           @font = [:Helvetica, 12]
           @operands = Operands.new
-          program.body.each_with_index do |node, index|
-            next if node.is_a?(Eikogram::Ps::Model::Program::DSCMarker)
-
-            if node.is_a?(Eikogram::Ps::Model::Operator)
-              project(node, index)
-            else
-              @operands.push(node)
-            end
+          @remaining_steps = 100_000
+          catch(:execution_limit) do
+            program.body.each_with_index { |node, index| execute(node, index, 0) }
           end
           restore_state until @states.empty?
           warnings.freeze
@@ -43,7 +38,16 @@ module Eikogram
 
         private
 
-        def project(op, index)
+        # Operands and drawing state belong to the caller. Attribute failures
+        # in a procedure to the call site in Program#body.
+        def execute(node, index, depth)
+          return if node.is_a?(Eikogram::Ps::Model::Program::DSCMarker)
+          return @operands.push(node) unless node.is_a?(Eikogram::Ps::Model::Operator)
+
+          project(node, index, depth)
+        end
+
+        def project(op, index, depth)
           return unsupported(op, index) if @page_finished
 
           # The parser represents save and restore as unknown names.
@@ -56,8 +60,20 @@ module Eikogram
           resolved = @operands.resolve(op)
           return unsupported(op, index) unless resolved
           return if resolved == :consumed
+          return invoke(resolved, op, index, depth) if resolved.is_a?(Literals::Procedure)
 
           draw(resolved, index)
+        end
+
+        def invoke(procedure, op, index, depth)
+          # Bound both recursion and repeated expansion of short procedures.
+          if depth >= 64 || procedure.body.size > @remaining_steps
+            unsupported(op, index)
+            throw :execution_limit
+          end
+
+          @remaining_steps -= procedure.body.size
+          procedure.body.each { |node| execute(node, index, depth + 1) }
         end
 
         def draw(op, index)
