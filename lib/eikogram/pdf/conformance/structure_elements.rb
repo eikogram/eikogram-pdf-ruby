@@ -97,7 +97,7 @@ module Eikogram
 
             if s && !standard?(s)
               role_map = resolve_role_map(document, s)
-              unless role_map
+              unless role_map || mathml_namespace?(document, elem)
                 violations << Violation.new(
                   rule_id: "ua-9",
                   message: "Non-standard structure type #{s} without role mapping",
@@ -176,6 +176,19 @@ module Eikogram
 
             rm = document.object(rm) if rm.is_a?(Eikogram::Pdf::Model::Reference)
             rm&.value&.key?(type.to_sym)
+          end
+
+          def mathml_namespace?(document, elem)
+            ns = elem[:NS]
+            return false unless ns
+
+            obj = document.resolve(ns)
+            obj = obj.value if obj.is_a?(Eikogram::Pdf::Model::Cos::Dictionary)
+            return false unless obj.is_a?(::Hash)
+
+            url = obj[:NS]
+            url = Eikogram::Pdf::Model::Cos::TextString.decode(url) if url.is_a?(::String)
+            url.to_s == "http://www.w3.org/1998/Math/MathML"
           end
         end
       end

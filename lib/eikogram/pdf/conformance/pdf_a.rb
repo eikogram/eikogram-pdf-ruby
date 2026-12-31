@@ -196,6 +196,238 @@ module Eikogram
                       ))
         end
 
+        # Unicode mapping requirements for PDF/A-2u and PDF/A-3u
+        # (ISO 19005-2/3 6.2.11.7.2): every font shall map its used
+        # character codes to Unicode values, and the Unicode values in a
+        # /ToUnicode CMap shall be greater than zero and neither U+FEFF
+        # nor U+FFFE.
+        UNICODE = RuleSet.build("PDF/A-unicode") do |rs|
+          rs.register(Rule.new(
+                        id: "unicode-1",
+                        description: "Fonts shall map character codes to Unicode",
+                        severity: :error,
+                        spec_clause: "ISO 19005-2 6.2.11.7.2",
+                        check: ->(doc) {
+                          vs = []
+                          FontChecks.fonts(doc).each do |font|
+                            next if FontChecks.unicode_mapped?(doc, font)
+
+                            vs << Violation.new(
+                              rule_id: "unicode-1",
+                              message: "Font /#{font.value[:BaseFont]} does not map character codes to Unicode",
+                              object: "Font",
+                              severity: :error,
+                              spec_clause: "ISO 19005-2 6.2.11.7.2"
+                            )
+                          end
+                          vs.empty? ? nil : vs
+                        }
+                      ))
+          rs.register(Rule.new(
+                        id: "unicode-2",
+                        description: "ToUnicode CMap values must be valid Unicode",
+                        severity: :error,
+                        spec_clause: "ISO 19005-2 6.2.11.7.2",
+                        check: ->(doc) {
+                          vs = []
+                          used = FontChecks.used_codes(doc)
+                          FontChecks.fonts(doc).each do |font|
+                            cmap = FontChecks.to_unicode_text(doc, font)
+                            next unless cmap
+                            next unless FontChecks.invalid_used_mapping?(cmap, used)
+
+                            vs << Violation.new(
+                              rule_id: "unicode-2",
+                              message: "ToUnicode CMap contains an invalid Unicode value (0, U+FEFF or U+FFFE)",
+                              object: "Font",
+                              severity: :error,
+                              spec_clause: "ISO 19005-2 6.2.11.7.2"
+                            )
+                          end
+                          vs.empty? ? nil : vs
+                        }
+                      ))
+        end
+
+        # PDF/A-4 embedded file rules (ISO 19005-4 6.9), shared by
+        # PDF/A-4, PDF/A-4e and PDF/A-4f.
+        A4_EMBED = RuleSet.build("PDF/A-4-embedded") do |rs|
+          rs.register(Rule.new(
+                        id: "a4-embed-1",
+                        description: "EmbeddedFile stream must declare a MIME /Subtype",
+                        severity: :error,
+                        spec_clause: "ISO 19005-4 6.9",
+                        check: ->(doc) {
+                          vs = []
+                          doc.each_indirect_object do |obj|
+                            next unless obj.value[:Type] == :EmbeddedFile
+                            next if obj.value[:Subtype]
+
+                            vs << Violation.new(
+                              rule_id: "a4-embed-1",
+                              message: "EmbeddedFile stream missing /Subtype MIME type",
+                              object: "EmbeddedFile",
+                              severity: :error,
+                              spec_clause: "ISO 19005-4 6.9"
+                            )
+                          end
+                          vs.empty? ? nil : vs
+                        }
+                      ))
+          rs.register(Rule.new(
+                        id: "a4-embed-2",
+                        description: "Embedded FileSpec must carry /F, /UF and /AFRelationship",
+                        severity: :error,
+                        spec_clause: "ISO 19005-4 6.9",
+                        check: ->(doc) {
+                          vs = []
+                          doc.each_indirect_object do |obj|
+                            next unless file_spec?(obj)
+                            next unless obj.value[:EF]
+
+                            if obj.value[:F].nil? || obj.value[:UF].nil?
+                              vs << Violation.new(
+                                rule_id: "a4-embed-2",
+                                message: "Embedded FileSpec missing /F or /UF",
+                                object: "Filespec",
+                                severity: :error,
+                                spec_clause: "ISO 19005-4 6.9"
+                              )
+                            end
+                            next if obj.value[:AFRelationship]
+
+                            vs << Violation.new(
+                              rule_id: "a4-embed-2",
+                              message: "Embedded FileSpec missing /AFRelationship",
+                              object: "Filespec",
+                              severity: :error,
+                              spec_clause: "ISO 19005-4 6.9"
+                            )
+                          end
+                          vs.empty? ? nil : vs
+                        }
+                      ))
+        end
+
+        A4E_SPECIFIC = RuleSet.build("PDF/A-4e-specific") do |rs|
+          rs.register(Rule.new(
+                        id: "a4e-1",
+                        description: "3D streams must use the U3D or PRC subtype",
+                        severity: :error,
+                        spec_clause: "ISO 19005-4 6.1.6.1",
+                        check: ->(doc) {
+                          vs = []
+                          doc.each_indirect_of(Eikogram::Pdf::Model::Cos::Stream) do |obj|
+                            subtype = obj.value[:Subtype]
+                            next unless obj.value[:Type] == :"3D" ||
+                                        subtype == :U3D || subtype == :PRC
+                            next if %i[U3D PRC].include?(subtype)
+
+                            vs << Violation.new(
+                              rule_id: "a4e-1",
+                              message: "3D stream subtype must be U3D or PRC",
+                              object: "3D stream",
+                              severity: :error,
+                              spec_clause: "ISO 19005-4 6.1.6.1"
+                            )
+                          end
+                          vs.empty? ? nil : vs
+                        }
+                      ))
+        end
+
+        A4F_SPECIFIC = RuleSet.build("PDF/A-4f-specific") do |rs|
+          rs.register(Rule.new(
+                        id: "a4f-1",
+                        description: "PDF/A-4f requires the EmbeddedFiles name tree",
+                        severity: :error,
+                        spec_clause: "ISO 19005-4 6.9.5",
+                        check: ->(doc) {
+                          names = doc.resolve(doc.catalog.value[:Names])
+                          names = names.value if names.respond_to?(:value)
+                          next nil if names.is_a?(::Hash) && names[:EmbeddedFiles]
+
+                          Violation.new(
+                            rule_id: "a4f-1",
+                            message: "PDF/A-4f requires /Catalog/Names /EmbeddedFiles",
+                            object: "Catalog/Names",
+                            severity: :error,
+                            spec_clause: "ISO 19005-4 6.9.5"
+                          )
+                        }
+                      ))
+        end
+
+        def file_spec?(obj)
+          type = obj.value[:Type]
+          [:Filespec, :FileSpec].include?(type)
+        end
+
+        def identification_rule(part:, clause:, conformance: :any, rev: nil)
+          spec = Ractor.make_shareable({
+            part: part,
+            conformance: conformance.is_a?(::Array) ? conformance.dup : conformance,
+            rev: rev&.to_s,
+            clause: clause.to_s,
+          })
+          Rule.new(
+            id: "pdfa-id",
+            description: "PDF/A identification in XMP metadata",
+            severity: :error,
+            spec_clause: spec[:clause],
+            check: ->(doc) {
+              identify_pdfa(doc, spec[:part], spec[:conformance], spec[:rev], spec[:clause])
+            }
+          )
+        end
+
+        def identify_pdfa(doc, part, conformance, rev, clause)
+          ident = XmpMetadata.pdfa_identification(doc)
+          problems = pdfa_id_problems(ident, part, conformance, rev)
+          return nil if problems.empty?
+
+          Violation.new(
+            rule_id: "pdfa-id",
+            message: problems.join("; "),
+            object: "Catalog/Metadata",
+            severity: :error,
+            spec_clause: clause
+          )
+        end
+
+        def pdfa_id_problems(ident, part, conformance, rev)
+          return ["missing XMP metadata stream"] unless ident
+
+          problems = []
+          unless ident[:part] == part
+            problems << "pdfaid:part is #{ident[:part].inspect}, expected #{part}"
+          end
+          problems.concat(pdfa_conformance_problems(ident[:conformance], part, conformance))
+          if rev && ident[:rev] != rev
+            problems << "pdfaid:rev is #{ident[:rev].inspect}, expected #{rev}"
+          end
+          problems
+        end
+
+        def pdfa_conformance_problems(value, part, expected)
+          case expected
+          when :any
+            []
+          when :none
+            return [] if value.nil? || value.empty?
+
+            ["PDF/A-#{part} shall not provide pdfaid:conformance"]
+          when ::Array
+            return [] if expected.include?(value)
+
+            ["pdfaid:conformance is #{value.inspect}, expected one of #{expected.join('/')}"]
+          else
+            return [] if value == expected
+
+            ["pdfaid:conformance is #{value.inspect}, expected #{expected}"]
+          end
+        end
+
         A1_SPECIFIC = RuleSet.build("PDF/A-1-specific") do |rs|
           rs.register(Rule.new(
                         id: "a1-1", description: "JPEG2000 not allowed in A-1",
@@ -404,6 +636,21 @@ module Eikogram
           A1_SPECIFIC.rules.each { |r| rs.register(r) }
           PREFLIGHT_DEEP.rules.each { |r| rs.register(r) }
           PREFLIGHT_NO_EMBED.rules.each { |r| rs.register(r) }
+          rs.register(identification_rule(
+                        part: 1, clause: "ISO 19005-1 6.7.11",
+                        conformance: %w[A B]
+                      ))
+        end
+
+        A1A = RuleSet.build("PDF/A-1") do |rs|
+          SHARED.rules.each { |r| rs.register(r) }
+          A1_SPECIFIC.rules.each { |r| rs.register(r) }
+          PREFLIGHT_DEEP.rules.each { |r| rs.register(r) }
+          PREFLIGHT_NO_EMBED.rules.each { |r| rs.register(r) }
+          rs.register(identification_rule(
+                        part: 1, clause: "ISO 19005-1 6.7.11",
+                        conformance: "A"
+                      ))
         end
 
         A2 = RuleSet.build("PDF/A-2") do |rs|
@@ -411,12 +658,64 @@ module Eikogram
           A2_SPECIFIC.rules.each { |r| rs.register(r) }
           PREFLIGHT_DEEP.rules.each { |r| rs.register(r) }
           PREFLIGHT_NO_EMBED.rules.each { |r| rs.register(r) }
+          rs.register(identification_rule(
+                        part: 2, clause: "ISO 19005-2 6.6.4",
+                        conformance: %w[A B U]
+                      ))
+        end
+
+        A2A = RuleSet.build("PDF/A-2") do |rs|
+          SHARED.rules.each { |r| rs.register(r) }
+          A2_SPECIFIC.rules.each { |r| rs.register(r) }
+          PREFLIGHT_DEEP.rules.each { |r| rs.register(r) }
+          PREFLIGHT_NO_EMBED.rules.each { |r| rs.register(r) }
+          rs.register(identification_rule(
+                        part: 2, clause: "ISO 19005-2 6.6.4",
+                        conformance: "A"
+                      ))
+        end
+
+        A2U = RuleSet.build("PDF/A-2u") do |rs|
+          SHARED.rules.each { |r| rs.register(r) }
+          A2_SPECIFIC.rules.each { |r| rs.register(r) }
+          PREFLIGHT_DEEP.rules.each { |r| rs.register(r) }
+          PREFLIGHT_NO_EMBED.rules.each { |r| rs.register(r) }
+          UNICODE.rules.each { |r| rs.register(r) }
+          rs.register(identification_rule(
+                        part: 2, clause: "ISO 19005-2 6.6.4",
+                        conformance: %w[U A]
+                      ))
         end
 
         A3 = RuleSet.build("PDF/A-3") do |rs|
           SHARED.rules.each { |r| rs.register(r) }
           A3_SPECIFIC.rules.each { |r| rs.register(r) }
           PREFLIGHT_DEEP.rules.each { |r| rs.register(r) }
+          rs.register(identification_rule(
+                        part: 3, clause: "ISO 19005-3 6.6.4",
+                        conformance: %w[A B U]
+                      ))
+        end
+
+        A3A = RuleSet.build("PDF/A-3") do |rs|
+          SHARED.rules.each { |r| rs.register(r) }
+          A3_SPECIFIC.rules.each { |r| rs.register(r) }
+          PREFLIGHT_DEEP.rules.each { |r| rs.register(r) }
+          rs.register(identification_rule(
+                        part: 3, clause: "ISO 19005-3 6.6.4",
+                        conformance: "A"
+                      ))
+        end
+
+        A3U = RuleSet.build("PDF/A-3u") do |rs|
+          SHARED.rules.each { |r| rs.register(r) }
+          A3_SPECIFIC.rules.each { |r| rs.register(r) }
+          PREFLIGHT_DEEP.rules.each { |r| rs.register(r) }
+          UNICODE.rules.each { |r| rs.register(r) }
+          rs.register(identification_rule(
+                        part: 3, clause: "ISO 19005-3 6.6.4",
+                        conformance: %w[U A]
+                      ))
         end
 
         A4 = RuleSet.build("PDF/A-4") do |rs|
@@ -424,22 +723,56 @@ module Eikogram
           A4_SPECIFIC.rules.each { |r| rs.register(r) }
           PREFLIGHT_DEEP.rules.each { |r| rs.register(r) }
           PREFLIGHT_NO_EMBED.rules.each { |r| rs.register(r) }
+          rs.register(identification_rule(
+                        part: 4, clause: "ISO 19005-4 6.7.3",
+                        conformance: :none, rev: "2020"
+                      ))
+        end
+
+        A4E = RuleSet.build("PDF/A-4e") do |rs|
+          SHARED.rules.each { |r| rs.register(r) }
+          A4_SPECIFIC.rules.each { |r| rs.register(r) }
+          A4E_SPECIFIC.rules.each { |r| rs.register(r) }
+          A4_EMBED.rules.each { |r| rs.register(r) }
+          PREFLIGHT_DEEP.rules.each { |r| rs.register(r) }
+          rs.register(identification_rule(
+                        part: 4, clause: "ISO 19005-4 6.7.3",
+                        conformance: "E", rev: "2020"
+                      ))
+        end
+
+        A4F = RuleSet.build("PDF/A-4f") do |rs|
+          SHARED.rules.each { |r| rs.register(r) }
+          A4_SPECIFIC.rules.each { |r| rs.register(r) }
+          A4F_SPECIFIC.rules.each { |r| rs.register(r) }
+          A4_EMBED.rules.each { |r| rs.register(r) }
+          PREFLIGHT_DEEP.rules.each { |r| rs.register(r) }
+          rs.register(identification_rule(
+                        part: 4, clause: "ISO 19005-4 6.7.3",
+                        conformance: "F", rev: "2020"
+                      ))
         end
 
         LEVEL_RULESETS = {
-          a1b: A1, a1a: A1,
-          a2b: A2, a2a: A2,
-          a3b: A3, a3a: A3,
-          a4: A4
+          a1b: A1, a1a: A1A,
+          a2b: A2, a2a: A2A,
+          a2u: A2U,
+          a3b: A3, a3a: A3A,
+          a3u: A3U,
+          a4: A4, a4e: A4E, a4f: A4F
         }.freeze
 
         def profiles
-          { a1b: A1, a1a: A1, a2b: A2, a2a: A2,
-            a3b: A3, a3a: A3, a4: A4 }
+          LEVEL_RULESETS.dup
         end
 
         def validate(document, level: :a2b)
-          rs = LEVEL_RULESETS[level] || SHARED
+          key = level.to_sym
+          rs = LEVEL_RULESETS.fetch(key) do
+            raise ArgumentError,
+                  "unknown PDF/A level #{level.inspect}; expected one of " \
+                  "#{LEVEL_RULESETS.keys.join(', ')}"
+          end
           rs.validate(document)
         end
       end

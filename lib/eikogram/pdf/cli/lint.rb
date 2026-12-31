@@ -30,8 +30,11 @@ module Eikogram
 
         def resolve_profile(key)
           profiles = Conformance::PdfA.profiles.merge(
-            Conformance::PdfX.profiles, Conformance::PdfVT::LEVEL_RULESETS,
-            ua: Conformance::PdfUA::RULESET
+            Conformance::PdfX.profiles,
+            Conformance::PdfVT::LEVEL_RULESETS,
+            { ua: Conformance::PdfUA::RULESET },
+            Conformance::PdfUA.profiles,
+            Conformance::Wtpdf.profiles,
           )
           rules = profiles.fetch(key.downcase.to_sym) do
             abort "Unknown profile #{key.inspect}. Valid keys: #{profiles.keys.join(', ')}"

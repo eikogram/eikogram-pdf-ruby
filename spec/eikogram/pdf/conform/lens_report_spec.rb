@@ -41,7 +41,7 @@ RSpec.describe Eikogram::Pdf::Conform do
     end
 
     it "rejects a level for a profile without levels" do
-      expect { described_class.validate(document, profile: :pdf_ua, level: :ua1) }
+      expect { described_class.validate(document, profile: :ltv, level: :ua1) }
         .to raise_error(ArgumentError, /takes no level/)
     end
 
