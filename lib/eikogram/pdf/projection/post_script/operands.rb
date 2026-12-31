@@ -27,9 +27,8 @@ module Eikogram
           })
           private_constant :CONSUMERS, :STACK_EFFECTS
 
-          DictionarySnapshot = Data.define(:stack, :contents)
-          Checkpoint = Data.define(:values, :dictionaries, :matrices, :bound_operators)
-          private_constant :DictionarySnapshot, :Checkpoint
+          Checkpoint = Data.define(:values, :dictionary_stack, :dictionaries, :matrices, :bound_operators)
+          private_constant :Checkpoint
 
           attr_reader :matrices
 
@@ -49,11 +48,12 @@ module Eikogram
           end
 
           def checkpoint
-            Checkpoint.new(@values.dup, save_dictionaries, @matrices.dup, @bound_operators.dup)
+            Checkpoint.new(@values.dup, @dictionaries.dup, save_dictionaries, @matrices.dup, @bound_operators.dup)
           end
 
           def rollback(saved)
             @values = saved.values
+            @dictionaries = saved.dictionary_stack
             restore_dictionaries(saved.dictionaries)
             @matrices = saved.matrices
             @bound_operators = saved.bound_operators
@@ -71,12 +71,13 @@ module Eikogram
               contents[dictionary] = dictionary.dup
               dictionary.each_value { |value| pending << value if value.is_a?(Hash) }
             end
-            DictionarySnapshot.new(@dictionaries.dup, contents)
+            contents
           end
 
-          def restore_dictionaries(snapshot)
-            snapshot.contents.each { |dictionary, entries| dictionary.replace(entries) }
-            @dictionaries.replace(snapshot.stack)
+          # PostScript restore undoes dictionary writes. Only rolling back
+          # an interrupted call also undoes its begin and end operations.
+          def restore_dictionaries(contents)
+            contents.each { |dictionary, entries| dictionary.replace(entries) }
           end
 
           def push(value)

@@ -678,14 +678,32 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
   end
 
   context "with excessive procedure expansion before a drawing" do
-    let(:source) do
+    def branching_prolog
       levels = (1..17).map { |n| "/p#{n} { p#{n - 1} p#{n - 1} } def" }
-      "/p0 {} def #{levels.join(' ')} /S { stroke } bind def p17 1 2 moveto 3 4 lineto S"
+      "/p0 {} def #{levels.join(' ')}"
     end
+
+    let(:source) { "#{branching_prolog} /S { stroke } bind def p17 1 2 moveto 3 4 lineto S" }
 
     it "limits expansion at the call site and still executes the stroke alias" do
       expect(content).to eq("1 2 m\n3 4 l\nS\n")
       expect(projection.warnings.map(&:operator)).to eq(["p17"])
+    end
+
+    context "when the expansion limit interrupts a translated marker" do
+      let(:source) do
+        <<~PS
+          #{branching_prolog}
+          /line { 10 10 moveto 20 20 lineto stroke } def
+          /marker { gsave 50 50 translate 1 dict begin /line {} def p17 end grestore } def
+          marker line
+        PS
+      end
+
+      it "rolls back the marker's graphics and dictionary stacks and runs the next procedure" do
+        expect(projection.warnings.map(&:operator)).to eq(["marker"])
+        expect(content).to eq("10 10 m\n20 20 l\nS\n")
+      end
     end
   end
 
@@ -712,25 +730,24 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
     end
   end
 
-  context "when the expansion limit interrupts a translated marker" do
+  context "with many independent calls to a translated marker" do
     let(:source) do
       <<~PS
         %!PS-Adobe-3.0
         %%BoundingBox: 0 0 100 100
         %%EndComments
-        /shape { #{'0 0 moveto 1 1 lineto newpath ' * 12} } def
+        /shape { #{'0 0 moveto 1 1 lineto newpath ' * 12} 1 2 3 4 rectfill } def
         /marker { gsave 50 50 translate shape grestore } def
+        /line { 10 10 moveto 20 20 lineto stroke } def
         #{'marker ' * 2000}
-        10 10 moveto 20 20 lineto stroke
+        line
       PS
     end
 
-    it "keeps only completed markers and draws the final stroke in page coordinates" do
-      expect(projection.warnings.map(&:operator).uniq).to eq(["marker"])
-      completed = 2000 - projection.warnings.size
-      expect(completed).to be_positive
-      markers = "q\n1 0 0 1 50 50 cm\nQ\n" * completed
+    it "paints all markers and draws the final stroke in page coordinates" do
+      markers = "q\n1 0 0 1 50 50 cm\n1 2 3 4 re\nf\nQ\n" * 2000
       expect(content).to eq("#{markers}10 10 m\n20 20 l\nS\n")
+      expect(projection.warnings).to be_empty
     end
   end
 
@@ -816,6 +833,35 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
 
     it "rolls back writes through either name when the dictionary is closed" do
       expect(content).to eq("q\n20 20 m\n30 30 l\nS\nQ\n10 10 m\n90 90 l\nS\n")
+    end
+  end
+
+  context "when the dictionary stack changes between save and restore" do
+    let(:source) do
+      <<~PS
+        /D 10 dict def
+        D begin /paint { rectfill } def end
+        save D begin /paint { rectstroke } def restore
+        1 2 3 4 paint end
+      PS
+    end
+
+    it "keeps a pre-existing dictionary open and restores its procedure" do
+      expect(content).to eq("q\nQ\n1 2 3 4 re\nf\n")
+    end
+
+    context "when a dictionary was closed after save" do
+      let(:source) do
+        <<~PS
+          /paint { rectstroke } def
+          10 dict begin /paint { rectfill } def
+          save end restore 1 2 3 4 paint
+        PS
+      end
+
+      it "leaves the enclosing procedure visible" do
+        expect(content).to eq("q\nQ\n1 2 3 4 re\nS\n")
+      end
     end
   end
 

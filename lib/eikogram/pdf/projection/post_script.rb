@@ -29,9 +29,6 @@ module Eikogram
           @path = Path.new
           @font = [:Helvetica, 12]
           @operands = Operands.new
-          # Allow linear growth for large drawings that abbreviate every
-          # operator. Limit expansion of compact, deeply branching programs.
-          @remaining_steps = [100_000, program.body.size * 16].max
           program.body.each_with_index { |node, index| execute(node, index, 0) }
           restore_state until @states.empty?
           warnings.freeze
@@ -71,10 +68,12 @@ module Eikogram
         end
 
         def run_procedure(procedure, op, index)
+          # Bound branching within one call. Independent repetitions of a
+          # drawing must not exhaust the allowance for the rest of the page.
+          @remaining_steps = [100_000, procedure.body.size * 16].max
           catch(:execution_limit) { return invoke(procedure, index, 0) }
 
-          # Discard the interrupted call, including any unmatched gsave or
-          # transform, but keep its work charged against the expansion limit.
+          # Discard the interrupted call, including unmatched graphics saves.
           rollback(@checkpoint) if @checkpoint
           unsupported(op, index)
         ensure
