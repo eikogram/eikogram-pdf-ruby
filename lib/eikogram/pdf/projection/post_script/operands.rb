@@ -128,7 +128,11 @@ module Eikogram
           def define_value
             value = pop
             value = value.value if value.is_a?(Literals::Number)
-            value = nil unless saved_value?(value) || (value.is_a?(Numeric) && value.finite?)
+            # Keep literal arrays intact so the consuming operator validates
+            # them exactly as it would an inline operand.
+            unless saved_value?(value) || value.is_a?(Literals::ArrayLiteral) || (value.is_a?(Numeric) && value.finite?)
+              value = nil
+            end
             key = pop
             return unless key.is_a?(Literals::Name) && key.literal?
 

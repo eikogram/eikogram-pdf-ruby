@@ -326,6 +326,24 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
     end
   end
 
+  context "with a named literal matrix" do
+    let(:source) { "/m [1 0 0 1 50 50] def m concat 0 0 20 20 rectfill" }
+
+    it "translates the square to 50..70 without warnings" do
+      expect(content).to eq("1 0 0 1 50 50 cm\n0 0 20 20 re\nf\n")
+      expect(projection.warnings).to be_empty
+    end
+
+    context "when the array has too few entries" do
+      let(:source) { "/m [1 0 0 1] def m concat 0 0 20 20 rectfill" }
+
+      it "reports the invalid matrix at concat and leaves the coordinates unchanged" do
+        expect(content).to eq("0 0 20 20 re\nf\n")
+        expect(projection.warnings.map(&:operator)).to eq(%w[concat])
+      end
+    end
+  end
+
   context "with successive coordinate transformations" do
     let(:source) do
       <<~PS
