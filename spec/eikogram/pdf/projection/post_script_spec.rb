@@ -612,6 +612,25 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
     end
   end
 
+  context "with a painting procedure defined inside another procedure" do
+    { "bind def" => "f", "def" => "S" }.each do |definition, paint|
+      context "when setup uses #{definition}" do
+        let(:source) do
+          <<~PS
+            /setup { /paint { fill } def } #{definition}
+            /fill { stroke } def setup
+            0 0 moveto 10 0 lineto 10 10 lineto closepath paint
+          PS
+        end
+
+        it "emits #{paint} for the triangle after fill is redefined" do
+          expect(content).to eq("0 0 m\n10 0 l\n10 10 l\nh\n#{paint}\n")
+          expect(projection.warnings).to be_empty
+        end
+      end
+    end
+  end
+
   context "with a procedure redefined after save" do
     let(:source) do
       <<~PS

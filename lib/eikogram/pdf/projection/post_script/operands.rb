@@ -176,7 +176,16 @@ module Eikogram
             procedure = peek
             return unless procedure.is_a?(Literals::Procedure)
 
-            procedure.body.each do |node|
+            # Bind nested procedure literals now, before their enclosing
+            # procedure runs and installs them in the dictionary.
+            pending = procedure.body.dup
+            until pending.empty?
+              node = pending.pop
+              if node.is_a?(Literals::Procedure)
+                pending.concat(node.body)
+                next
+              end
+
               next unless node.is_a?(Eikogram::Ps::Model::Operator)
               next unless Eikogram::Ps::Model::Operators[node.keyword] == node.class
               next if @names.key?(node.keyword)
