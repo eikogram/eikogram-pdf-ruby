@@ -66,6 +66,7 @@ module Eikogram
           when "rectfill", "rectstroke", "rectclip" then rectangle(op, index)
           when "gsave" then save_state
           when "grestore" then @states.empty? ? unsupported(op, index) : restore_state
+          when "translate", "scale", "rotate", "concat" then transform(op, index)
           when "setrgbcolor" then color(:rgb, op.red, op.green, op.blue)
           when "setcmykcolor" then color(:cmyk, op.cyan, op.magenta, op.yellow, op.key)
           when "setgray" then color(:gray, op.gray)
@@ -95,6 +96,25 @@ module Eikogram
         def restore_state
           @path, @font = @states.pop
           canvas.emit_op(Content::Operator::RestoreGraphicsState)
+        end
+
+        def transform(op, index)
+          matrix = case op.keyword
+                   when "translate" then Model::Matrix.translate(op.tx, op.ty)
+                   when "scale" then Model::Matrix.scale(op.sx, op.sy)
+                   when "rotate" then Model::Matrix.rotate(op.angle * Math::PI / 180)
+                   when "concat" then concat_matrix(op.matrix)
+                   end
+          return unsupported(op, index) unless matrix && @path.rebase(matrix)
+
+          canvas.concat(*matrix.to_a)
+        end
+
+        def concat_matrix(values)
+          values = values.map(&:value) if values.is_a?(Literals::ArrayLiteral) && values.all?(Literals::Number)
+          return unless values.is_a?(Array) && values.size == 6 && values.all?(Numeric) && values.all?(&:finite?)
+
+          Model::Matrix.new(*values)
         end
 
         def color(family, *components)

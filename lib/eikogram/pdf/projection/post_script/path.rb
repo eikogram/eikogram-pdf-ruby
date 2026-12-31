@@ -49,6 +49,25 @@ module Eikogram
             @segments.each { |method, *args| canvas.public_send(method, *args) }
           end
 
+          # Buffered points are already fixed in page space. Express them
+          # in the new user space so the PDF cm only affects future points.
+          def rebase(matrix)
+            return self if @segments.empty?
+
+            a, b, c, d, e, f = matrix.to_a
+            determinant = (a * d) - (b * c)
+            return if determinant.zero?
+
+            inverse = Model::Matrix.new(d / determinant, -b / determinant, -c / determinant, a / determinant,
+                                        ((c * f) - (d * e)) / determinant, ((b * e) - (a * f)) / determinant)
+            @segments.map! do |method, *args|
+              [method, *args.each_slice(2).flat_map { |x, y| inverse.transform_point(x, y) }]
+            end
+            @point = inverse.transform_point(*@point)
+            @start = inverse.transform_point(*@start) if @start
+            self
+          end
+
           # Connect to the start of the arc, then approximate each span of
           # at most 90 degrees with a cubic tangent to the circle at both ends.
           def arc(op)

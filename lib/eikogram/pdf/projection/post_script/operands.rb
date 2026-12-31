@@ -11,6 +11,7 @@ module Eikogram
         class Operands
           CONSUMERS = %w[
             moveto lineto curveto rmoveto rlineto rcurveto arc arcn
+            translate scale rotate concat
             rectfill rectstroke rectclip setrgbcolor setcmykcolor setgray
             setlinewidth setlinecap setlinejoin setmiterlimit setdash
             findfont scalefont setfont show

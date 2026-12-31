@@ -107,6 +107,70 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
     expect(adapter.warnings).to be_empty
   end
 
+  context "with a translated EPS square" do
+    let(:source) do
+      <<~PS
+        %!PS-Adobe-3.0 EPSF-3.0
+        %%BoundingBox: 0 0 100 100
+        %%EndComments
+        gsave 50 50 translate 1 0 0 setrgbcolor 0 0 20 20 rectfill grestore
+        0 0 5 5 rectstroke
+      PS
+    end
+
+    it "moves the square to 50..70 and restores the original coordinates" do
+      expect(content).to eq(<<~CONTENT)
+        q
+        1 0 0 1 50 50 cm
+        1 0 0 rg
+        1 0 0 RG
+        0 0 20 20 re
+        f
+        Q
+        0 0 5 5 re
+        S
+      CONTENT
+      expect(projection.warnings).to be_empty
+      expect(Eikogram::Pdf::Lens.validate(bytes).valid).to be(true)
+    end
+  end
+
+  context "with successive coordinate transformations" do
+    let(:source) do
+      <<~PS
+        1 1 add 2 scale 90 rotate [1 0.5 -1 1 60 5] concat
+        0 0 moveto 20 0 lineto 0 20 lineto closepath fill
+      PS
+    end
+
+    it "scales, rotates counterclockwise in degrees and concatenates in source order" do
+      matrices = content.lines.grep(/ cm$/).map { |line| line.split.take(6).map(&:to_f) }
+      expect(matrices.size).to eq(3)
+      expect(matrices[0]).to eq([2, 0, 0, 2, 0, 0])
+      expect(matrices[1].map { |v| v.round(10) }).to eq([0, 1, -1, 0, 0, 0])
+      expect(matrices[2]).to eq([1, 0.5, -1, 1, 60, 5])
+      expect(content).to end_with("0 0 m\n20 0 l\n0 20 l\nh\nf\n")
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with a transform during path construction" do
+    let(:source) { "10 20 moveto 5 8 translate 2 3 rlineto stroke" }
+
+    it "keeps the existing point fixed on the page" do
+      expect(content).to eq("1 0 0 1 5 8 cm\n5 12 m\n7 15 l\nS\n")
+    end
+  end
+
+  context "with unresolved transforms" do
+    let(:source) { "missing 2 scale [1 2 3] concat 0 0 20 20 rectfill" }
+
+    it "warns and continues without changing the coordinate system" do
+      expect(content).to eq("0 0 20 20 re\nf\n")
+      expect(projection.warnings.map(&:operator)).to eq(%w[missing scale concat])
+    end
+  end
+
   context "with arithmetic operands" do
     let(:source) do
       <<~PS
