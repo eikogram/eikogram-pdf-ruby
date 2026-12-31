@@ -585,6 +585,33 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
     end
   end
 
+  context "with a redefined painting operator" do
+    let(:source) { "/fill { stroke } bind def /paint { fill } def 10 10 moveto 90 90 lineto paint" }
+
+    it "looks up the built-in name before painting the line" do
+      expect(content).to eq("10 10 m\n90 90 l\nS\n")
+      expect(projection.warnings).to be_empty
+    end
+
+    context "when bind runs after the redefinition" do
+      let(:source) { "/fill { stroke } bind def /paint { fill } bind def 10 10 moveto 90 90 lineto paint" }
+
+      it "leaves the user-defined name executable" do
+        expect(content).to eq("10 10 m\n90 90 l\nS\n")
+        expect(projection.warnings).to be_empty
+      end
+    end
+
+    context "when bind runs before the redefinition" do
+      let(:source) { "/paint { fill } bind def /fill { stroke } bind def 10 10 moveto 90 10 lineto 90 90 lineto paint" }
+
+      it "retains the original fill operator" do
+        expect(content).to eq("10 10 m\n90 10 l\n90 90 l\nf\n")
+        expect(projection.warnings).to be_empty
+      end
+    end
+  end
+
   context "with a procedure redefined after save" do
     let(:source) do
       <<~PS

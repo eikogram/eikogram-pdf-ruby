@@ -32,6 +32,7 @@ module Eikogram
           def initialize
             @values = []
             @names = {}
+            @bound_operators = {}.compare_by_identity
             # currentmatrix writes into a shared PostScript array. Keep its
             # contents by identity without mutating the immutable source model.
             @matrices = {}.compare_by_identity
@@ -81,6 +82,10 @@ module Eikogram
           # or nil when the operator must be reported and skipped.
           def resolve(op)
             @invalid = false
+            # The parser also emits typed operators for executable names
+            # inside unbound procedures, even when a definition shadows them.
+            return resolve_name(op.keyword) if @names.key?(op.keyword) && !@bound_operators.key?(op)
+
             if (effect = STACK_EFFECTS[op.keyword])
               inputs, outputs = effect
               inputs.times { pop }
@@ -165,17 +170,29 @@ module Eikogram
             value.is_a?(State) || matrix_contents(value).is_a?(Model::Matrix)
           end
 
-          # Nested calls can be bare names. Look up both forms at execution
-          # time so redefinition and restore affect subsequent calls.
+          # Only built-in operators visible at bind time become fixed.
+          # Keep the immutable parser nodes intact for subsequent projections.
+          def bind_procedure
+            procedure = peek
+            return unless procedure.is_a?(Literals::Procedure)
+
+            procedure.body.each do |node|
+              next unless node.is_a?(Eikogram::Ps::Model::Operator)
+              next unless Eikogram::Ps::Model::Operators[node.keyword] == node.class
+              next if @names.key?(node.keyword)
+
+              @bound_operators[node] = true
+            end
+            :consumed
+          end
+
           def resolve_name(name)
             value = @names[name]
             return value if value.is_a?(Literals::Procedure)
             return result(value) if @names.key?(name)
 
             case name
-            when "bind"
-              # Built-ins are already typed operators. Leave the body for def.
-              :consumed if peek.is_a?(Literals::Procedure)
+            when "bind" then bind_procedure
             when "array"
               result(pop_number == 6 ? Literals::ArrayLiteral.new(Array.new(6)) : nil)
             else result(:unsupported)
