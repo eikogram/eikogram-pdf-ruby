@@ -49,17 +49,11 @@ module Eikogram
             @segments.each { |method, *args| canvas.public_send(method, *args) }
           end
 
+          def empty? = @segments.empty?
+
           # Buffered points are already fixed in page space. Express them
           # in the new user space so the PDF cm only affects future points.
-          def rebase(matrix)
-            return self if @segments.empty?
-
-            a, b, c, d, e, f = matrix.to_a
-            determinant = (a * d) - (b * c)
-            return if determinant.zero?
-
-            inverse = Model::Matrix.new(d / determinant, -b / determinant, -c / determinant, a / determinant,
-                                        ((c * f) - (d * e)) / determinant, ((b * e) - (a * f)) / determinant)
+          def rebase(inverse)
             @segments.map! do |method, *args|
               [method, *args.each_slice(2).flat_map { |x, y| inverse.transform_point(x, y) }]
             end

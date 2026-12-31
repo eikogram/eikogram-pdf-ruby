@@ -12,8 +12,9 @@ module Eikogram
         autoload :Path, "eikogram/pdf/projection/post_script/path"
 
         UnsupportedOperator = Data.define(:operator, :body_index)
+        State = Data.define(:path, :font, :matrix, :names)
         Literals = Eikogram::Ps::Model::Literals
-        private_constant :Literals, :Operands, :Path
+        private_constant :Literals, :Operands, :Path, :State
 
         attr_reader :warnings
 
@@ -23,6 +24,7 @@ module Eikogram
           super(bbox: box, scale: 1, y_down: false)
           @warnings = []
           @states = []
+          @matrix = Model::Matrix.identity
           @path = Path.new
           @font = [:Helvetica, 12]
           @operands = Operands.new
@@ -43,6 +45,12 @@ module Eikogram
 
         def project(op, index)
           return unsupported(op, index) if @page_finished
+
+          # The parser represents save and restore as unknown names.
+          case op.keyword
+          when "save" then return @operands.push(save_state(@operands.names.dup))
+          when "restore" then return restore_saved_state(op, index)
+          end
 
           resolved = @operands.resolve(op)
           return unsupported(op, index) unless resolved
@@ -66,7 +74,9 @@ module Eikogram
           when "rectfill", "rectstroke", "rectclip" then rectangle(op, index)
           when "gsave" then save_state
           when "grestore" then @states.empty? ? unsupported(op, index) : restore_state
-          when "translate", "scale", "rotate", "concat" then transform(op, index)
+          when "matrix" then @operands.push(Model::Matrix.identity)
+          when "currentmatrix" then current_matrix(op, index)
+          when "translate", "scale", "rotate", "concat", "setmatrix" then transform(op, index)
           when "setrgbcolor" then color(:rgb, op.red, op.green, op.blue)
           when "setcmykcolor" then color(:cmyk, op.cyan, op.magenta, op.yellow, op.key)
           when "setgray" then color(:gray, op.gray)
@@ -88,14 +98,37 @@ module Eikogram
           warnings << UnsupportedOperator.new(operator: op.keyword.dup.freeze, body_index: index)
         end
 
-        def save_state
-          @states << [@path.dup, @font]
+        def save_state(names = nil)
+          state = State.new(@path.dup, @font, @matrix, names)
+          @states << state
           canvas.save_graphics_state
+          state
         end
 
         def restore_state
-          @path, @font = @states.pop
+          state = @states.pop
+          @path = state.path
+          @font = state.font
+          @matrix = state.matrix
           canvas.emit_op(Content::Operator::RestoreGraphicsState)
+        end
+
+        def restore_saved_state(op, index)
+          saved = @operands.pop
+          depth = @states.rindex { |state| state.equal?(saved) }
+          return unsupported(op, index) unless depth
+
+          restore_state while @states.size > depth
+          @operands.names.replace(saved.names)
+        end
+
+        def current_matrix(op, index)
+          if matrix_value(@operands.pop)
+            @operands.push(@matrix)
+          else
+            @operands.push(nil)
+            unsupported(op, index)
+          end
         end
 
         def transform(op, index)
@@ -103,18 +136,47 @@ module Eikogram
                    when "translate" then Model::Matrix.translate(op.tx, op.ty)
                    when "scale" then Model::Matrix.scale(op.sx, op.sy)
                    when "rotate" then Model::Matrix.rotate(op.angle * Math::PI / 180)
-                   when "concat" then concat_matrix(op.matrix)
+                   when "concat", "setmatrix" then matrix_value(op.matrix)
                    end
-          return unsupported(op, index) unless matrix && @path.rebase(matrix)
+          return unsupported(op, index) unless matrix
+
+          # PDF cm is relative. For an absolute PostScript setmatrix,
+          # solve current * adjustment = target.
+          if op.keyword == "setmatrix"
+            target = matrix
+            previous_inverse = inverse(@matrix)
+            return unsupported(op, index) unless previous_inverse
+
+            matrix = previous_inverse * target
+          end
+
+          unless @path.empty?
+            backward = inverse(matrix)
+            return unsupported(op, index) unless backward
+
+            @path.rebase(backward)
+          end
 
           canvas.concat(*matrix.to_a)
+          @matrix = target || (@matrix * matrix)
         end
 
-        def concat_matrix(values)
+        def matrix_value(values)
+          return values if values.is_a?(Model::Matrix)
+
           values = values.map(&:value) if values.is_a?(Literals::ArrayLiteral) && values.all?(Literals::Number)
           return unless values.is_a?(Array) && values.size == 6 && values.all?(Numeric) && values.all?(&:finite?)
 
           Model::Matrix.new(*values)
+        end
+
+        def inverse(matrix)
+          a, b, c, d, e, f = matrix.to_a
+          determinant = (a * d) - (b * c)
+          return if determinant.zero?
+
+          Model::Matrix.new(d / determinant, -b / determinant, -c / determinant, a / determinant,
+                            ((c * f) - (d * e)) / determinant, ((b * e) - (a * f)) / determinant)
         end
 
         def color(family, *components)

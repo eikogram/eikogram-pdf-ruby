@@ -11,12 +11,14 @@ module Eikogram
         class Operands
           CONSUMERS = %w[
             moveto lineto curveto rmoveto rlineto rcurveto arc arcn
-            translate scale rotate concat
+            translate scale rotate concat setmatrix
             rectfill rectstroke rectclip setrgbcolor setcmykcolor setgray
             setlinewidth setlinecap setlinejoin setmiterlimit setdash
             findfont scalefont setfont show
           ].freeze
           private_constant :CONSUMERS
+
+          attr_reader :names
 
           def initialize
             @values = []
@@ -51,7 +53,7 @@ module Eikogram
             @invalid = false
             case op.visit_name
             when "add", "sub", "mul", "div" then calculate(op.keyword)
-            when "def" then define_number
+            when "def" then define_value
             when "unknown" then result(@names[op.keyword])
             when *CONSUMERS
               # A hand-built body can contain just the populated operators.
@@ -90,8 +92,10 @@ module Eikogram
 
           private
 
-          def define_number
-            value = pop_number
+          def define_value
+            value = pop
+            value = value.value if value.is_a?(Literals::Number)
+            value = nil unless value.is_a?(State) || value.is_a?(Model::Matrix) || (value.is_a?(Numeric) && value.finite?)
             key = pop
             return unless key.is_a?(Literals::Name) && key.literal?
 
@@ -110,13 +114,12 @@ module Eikogram
                     when "mul" then left * right
                     when "div" then left / right
                     end
-            result(value)
+            result(value.finite? ? value : nil)
           end
 
           # An unresolved value still occupies a slot, so later consumers
           # cannot accidentally use a different operand from below it.
           def result(value)
-            value = nil unless value&.finite?
             push(value)
             :consumed if value
           end

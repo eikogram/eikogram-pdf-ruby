@@ -135,6 +135,79 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
     end
   end
 
+  context "with save and restore around a translation" do
+    let(:source) { "save 50 50 translate 0 0 20 20 rectfill restore 0 0 10 10 rectfill" }
+
+    it "restores the page coordinates before painting the second square" do
+      expect(content).to eq(<<~CONTENT)
+        q
+        1 0 0 1 50 50 cm
+        0 0 20 20 re
+        f
+        Q
+        0 0 10 10 re
+        f
+      CONTENT
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with a matrix saved on the operand stack" do
+    let(:source) do
+      "matrix currentmatrix 50 50 translate 0 0 20 20 rectfill setmatrix 0 0 10 10 rectfill"
+    end
+
+    it "undoes the translation before painting the second square" do
+      expect(content).to eq(<<~CONTENT)
+        1 0 0 1 50 50 cm
+        0 0 20 20 re
+        f
+        1 0 0 1 -50 -50 cm
+        0 0 10 10 re
+        f
+      CONTENT
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with named saves and nested graphics states" do
+    let(:source) do
+      <<~PS
+        2 3 scale /original matrix currentmatrix def
+        /saved save def 5 7 translate gsave 2 2 scale saved restore
+        10 20 translate 1 setgray original setmatrix 0 0 10 10 rectfill
+      PS
+    end
+
+    it "unwinds to the matching save and resets only the matrix at setmatrix" do
+      expect(content).to eq(<<~CONTENT)
+        2 0 0 3 0 0 cm
+        q
+        1 0 0 1 5 7 cm
+        q
+        2 0 0 2 0 0 cm
+        Q
+        Q
+        1 0 0 1 10 20 cm
+        1 g
+        1 G
+        1 0 0 1 -10 -20 cm
+        0 0 10 10 re
+        f
+      CONTENT
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with invalid restoration operands" do
+    let(:source) { "gsave 3 4 translate restore [1 2] setmatrix 0 0 10 10 rectfill grestore" }
+
+    it "warns without popping an unrelated graphics state or applying an invalid matrix" do
+      expect(content).to eq("q\n1 0 0 1 3 4 cm\n0 0 10 10 re\nf\nQ\n")
+      expect(projection.warnings.map(&:operator)).to eq(%w[restore setmatrix])
+    end
+  end
+
   context "with successive coordinate transformations" do
     let(:source) do
       <<~PS
