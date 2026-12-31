@@ -3,7 +3,7 @@
 require "spec_helper"
 
 RSpec.describe Eikogram::Pdf::Projection::PostScript do
-  let(:projection) { described_class.new(Eikogram::Postscript.parse(source)) }
+  let(:projection) { described_class.new(Eikogram::Ps.parse(source)) }
   let(:bytes) { write(projection) }
   let(:page) { Eikogram::Pdf.parse(bytes).pages.first }
   let(:content) { page.decoded_content }
@@ -17,7 +17,7 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
   shared_examples "a single-page projection" do |bounds|
     it "writes a deterministic, Lens-valid PDF" do
       expect(projection.warnings).to be_empty
-      expect(bytes).to eq(write(described_class.new(Eikogram::Postscript.parse(source))))
+      expect(bytes).to eq(write(described_class.new(Eikogram::Ps.parse(source))))
       expect(Eikogram::Pdf::Lens.validate(bytes).valid).to be(true)
       expect(page.document.pages.count).to eq(1)
     end
@@ -95,13 +95,13 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
   end
 
   it "accepts a program built directly from typed operators without literal nodes" do
-    operators = Eikogram::Postscript::Model::Operators
+    operators = Eikogram::Ps::Model::Operators
     body = [
       operators::Path::Moveto.new(x: 12, y: 8),
       operators::Path::Lineto.new(x: 20, y: 30),
       operators::Painting::Stroke.new,
     ]
-    program = Eikogram::Postscript::Model::Program.new(body: body)
+    program = Eikogram::Ps::Model::Program.new(body: body)
     adapter = described_class.new(program)
     expect(adapter.document.pages.first.decoded_content).to eq("12 8 m\n20 30 l\nS\n")
     expect(adapter.warnings).to be_empty

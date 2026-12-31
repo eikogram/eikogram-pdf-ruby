@@ -28,7 +28,7 @@ module RenderFixtures
   end
 
   def postscript(name)
-    Pdfrb::Projection::PostScript.new(Eikogram::Postscript.parse(source("ps/#{name}"))).document
+    Pdfrb::Projection::PostScript.new(Eikogram::Ps.parse(source("ps/#{name}"))).document
   end
 
   def drawing

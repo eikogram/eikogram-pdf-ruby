@@ -113,7 +113,7 @@ These repos live outside the project tree but are the authoritative references. 
 
 | Path | Role |
 |---|---|
-| `~/src/eikogram/eikogram-postscript-ruby/` | Sibling gem to mimic — autoload pattern, layered Source/Model/Serializer, error hierarchy, rspec/rubocop setup. |
+| `~/src/eikogram/eikogram-ps-ruby/` | Sibling gem to mimic — autoload pattern, layered Source/Model/Serializer, error hierarchy, rspec/rubocop setup. |
 | `~/src/pdfa/arlington-pdf-model/` | Canonical PDF object model: ~600 TSV files (one per PDF object type) + `fn:` predicate grammar. **This is the data we port.** Refresh via `rake arlington:refresh`. |
 | `~/src/external/hexapdf/` | Reference Ruby implementation. Architectural blueprint for Tokenizer/Parser/Dictionary/Type::*/Writer/Content/Canvas, security handlers, layout. We differ by sourcing field metadata from Arlington rather than hand-coding it. |
 | `~/src/pdfa/spec-pdf-core/` | AsciiDoc source of ISO 32000-2 itself — text-of-truth for human reference, not a test corpus. |

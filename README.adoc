@@ -20,7 +20,7 @@ Eikogram::Pdf is deliberately scoped to the PDF byte format. Layout concerns
 sibling `arroolio` gem.
 
 Mirrors the layered design of the sibling
-https://github.com/eikogram/eikogram-postscript-ruby[postscript] gem (PS/EPS parser
+https://github.com/eikogram/eikogram-ps-ruby[postscript] gem (PS/EPS parser
 + serializer). Architecture blueprint cross-referenced against
 https://github.com/gettalong/hexapdf[HexaPDF].
 
@@ -110,7 +110,7 @@ register. No switch edits (Open/Closed).
 [cols="1,4", options="header"]
 |===
 | Path | Role
-| `~/src/eikogram/eikogram-postscript-ruby/` | Sibling gem to mimic for conventions.
+| `~/src/eikogram/eikogram-ps-ruby/` | Sibling gem to mimic for conventions.
 | `~/src/pdfa/arlington-pdf-model/` | Canonical PDF object model (TSV data).
 | `~/src/external/hexapdf/` | Reference Ruby implementation.
 | `~/src/pdfa/spec-pdf-core/` | AsciiDoc source of ISO 32000-2.
