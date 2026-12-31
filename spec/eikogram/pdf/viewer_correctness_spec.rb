@@ -3,6 +3,7 @@
 require "spec_helper"
 require "open3"
 require "tmpdir"
+require_relative "../../support/qpdf_check"
 require_relative "../../support/render_fixtures"
 
 RSpec.describe "PDF viewer correctness" do
@@ -31,9 +32,10 @@ RSpec.describe "PDF viewer correctness" do
     raise if ENV["CI"] || override
 
     local = File.expand_path("../../../tmp/scratch/bin/#{tool}", __dir__)
-    raise unless File.executable?(local)
+    return Open3.capture2e(local, *args) if File.executable?(local)
+    raise unless tool == "qpdf"
 
-    Open3.capture2e(local, *args)
+    QpdfCheck.wasm(*args)
   end
 
   def run_tool(tool, *args)
@@ -43,6 +45,27 @@ RSpec.describe "PDF viewer correctness" do
   rescue Errno::ENOENT
     raise "Cannot find #{tool}. Install qpdf and MuPDF (see README.adoc, Running the specs) " \
           "or set #{tool.upcase}_BIN to the executable path."
+  end
+
+  it "checks valid PDFs with the WebAssembly fallback when qpdf is missing" do
+    Dir.mktmpdir do |dir|
+      pdf = File.join(dir, "page.pdf")
+      document.pages.add
+      document.write(pdf)
+      output, status = QpdfCheck.wasm("--check", pdf)
+      expect(status).to be_success, output
+      expect(output).to include("checking page.pdf")
+    end
+  end
+
+  it "reports damaged PDFs through the WebAssembly fallback" do
+    Dir.mktmpdir do |dir|
+      pdf = File.join(dir, "broken.pdf")
+      File.binwrite(pdf, "%PDF-1.7\n")
+      output, status = QpdfCheck.wasm("--check", pdf)
+      expect(status.exitstatus).to eq(2)
+      expect(output).to include("can't find startxref")
+    end
   end
 
   # MuPDF's -s 5 hashes the rendered RGB samples before PNG compression.
