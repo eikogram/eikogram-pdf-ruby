@@ -2,6 +2,22 @@
 
 All notable changes to the eikogram-pdf gem will be documented in this file.
 
+## 0.8.19
+
+### Added
+
+* PDF/A now covers all 11 flavours: added PDF/A-2u and 3u Unicode-mapping
+  rules, PDF/A-4e (3D stream subtypes) and PDF/A-4f (EmbeddedFiles name
+  tree), plus per-level XMP `pdfaid` identification checks and strict level
+  validation.
+* PDF/UA is now leveled (`ua1`, `ua2`): new PDF/UA-2 rule set
+  (`PdfUA2::CORE`, accessibility and UA2 identification rules) and completed
+  PDF/UA-1 metadata, DisplayDocTitle, embedded-font and tagging checks.
+* New WTPDF family (`wt1a` Accessibility, `wt1r` Reuse) with `pdfd:declarations`
+  / `pdfd:conformsTo` checks and Reuse relaxations of accessibility-only rules.
+* veraPDF 1.30.2 parity harness: 180/180 verdicts agree across 12 flavours
+  (1b, 2b, 2u, 3b, 3u, 4, 4e, 4f, ua1, ua2, wt1a, wt1r).
+
 ## [Unreleased]
 
 ### Added
