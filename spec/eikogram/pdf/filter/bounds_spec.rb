@@ -10,20 +10,20 @@ RSpec.describe "stream filter decoded byte bounds" do
   def lzw_bits(codes)
     bits = +""
     codes.each { |code| bits << code.to_s(2).rjust(9, "0") }
-    bits << "0" * ((8 - (bits.length % 8)) % 8)
+    bits << ("0" * ((8 - (bits.length % 8)) % 8))
     [bits].pack("B*").b
   end
 
   describe Eikogram::Pdf::Filter::RunLengthDecode do
-    let(:repeat_of_1000) { ("\x81a" * 8) + "\x80" } # eight 128-byte runs = 1024 bytes
+    let(:repeat_runs) { "#{"\x81a" * 8}\x80" } # eight 128-byte runs = 1024 bytes
 
     it "returns output at the exact configured limit" do
-      expect(described_class.decoder(repeat_of_1000, nil, document_with_limit(1024)))
+      expect(described_class.decoder(repeat_runs, nil, document_with_limit(1024)))
         .to eq("a" * 1024)
     end
 
     it "rejects one byte over the limit with filter metadata" do
-      expect { described_class.decoder(repeat_of_1000, nil, document_with_limit(1023)) }
+      expect { described_class.decoder(repeat_runs, nil, document_with_limit(1023)) }
         .to raise_error(Eikogram::Pdf::FilterError, /RunLengthDecode decoded byte limit/) do |error|
           expect(error.filter_name).to eq("RunLengthDecode")
         end

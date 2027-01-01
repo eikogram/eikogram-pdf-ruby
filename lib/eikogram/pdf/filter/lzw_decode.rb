@@ -50,17 +50,7 @@ module Eikogram
                 next
               end
 
-              entry =
-                if code < table.length
-                  table[code]
-                elsif code == table.length && prev
-                  prev + prev.byteslice(0, 1)
-                else
-                  raise Eikogram::Pdf::FilterError.new(
-                    "LZWDecode bad code #{code}",
-                    filter_name: "LZWDecode"
-                  )
-                end
+              entry = decode_entry(table, code, prev)
               if entry.bytesize > limit - out.bytesize
                 raise Eikogram::Pdf::FilterError.new(
                   "LZWDecode decoded byte limit exceeded (#{limit})",
@@ -76,6 +66,16 @@ module Eikogram
               prev = entry
             end
             out.force_encoding(Encoding::BINARY)
+          end
+
+          def decode_entry(table, code, prev)
+            return table[code] if code < table.length
+            return prev + prev.byteslice(0, 1) if code == table.length && prev
+
+            raise Eikogram::Pdf::FilterError.new(
+              "LZWDecode bad code #{code}",
+              filter_name: "LZWDecode"
+            )
           end
 
           def build_initial_table
