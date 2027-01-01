@@ -3,7 +3,7 @@
 module Eikogram
   module Pdf
     module Projection
-      # Draw the top-level painting operators of an Eikogram::Ps::Model::Program.
+      # Draw the painting operators of an Eikogram::Ps::Model::Program.
       # PostScript uses PDF points and an upward y axis. Without DSC bounds,
       # use the same Letter page as Document::Pages#add.
       class PostScript < Base
@@ -12,9 +12,10 @@ module Eikogram
         autoload :Path, "eikogram/pdf/projection/post_script/path"
 
         UnsupportedOperator = Data.define(:operator, :body_index)
-        State = Data.define(:path, :font, :matrix, :names, :matrices)
+        State = Data.define(:path, :font, :matrix, :dictionaries, :matrices)
+        Checkpoint = Data.define(:path, :font, :matrix, :states, :operands, :content, :warning_count)
         Literals = Eikogram::Ps::Model::Literals
-        private_constant :Literals, :Operands, :Path, :State
+        private_constant :Literals, :Operands, :Path, :State, :Checkpoint
 
         attr_reader :warnings
 
@@ -28,22 +29,23 @@ module Eikogram
           @path = Path.new
           @font = [:Helvetica, 12]
           @operands = Operands.new
-          program.body.each_with_index do |node, index|
-            next if node.is_a?(Eikogram::Ps::Model::Program::DSCMarker)
-
-            if node.is_a?(Eikogram::Ps::Model::Operator)
-              project(node, index)
-            else
-              @operands.push(node)
-            end
-          end
+          program.body.each_with_index { |node, index| execute(node, index, 0) }
           restore_state until @states.empty?
           warnings.freeze
         end
 
         private
 
-        def project(op, index)
+        # Operands and drawing state belong to the caller. Attribute failures
+        # in a procedure to the call site in Program#body.
+        def execute(node, index, depth)
+          return if node.is_a?(Eikogram::Ps::Model::Program::DSCMarker)
+          return @operands.push(node) unless node.is_a?(Eikogram::Ps::Model::Operator)
+
+          project(node, index, depth)
+        end
+
+        def project(op, index, depth)
           return unsupported(op, index) if @page_finished
 
           # The parser represents save and restore as unknown names.
@@ -57,7 +59,54 @@ module Eikogram
           return unsupported(op, index) unless resolved
           return if resolved == :consumed
 
+          if resolved.is_a?(Literals::Procedure)
+            return invoke(resolved, index, depth) if depth.positive?
+
+            return run_procedure(resolved, op, index)
+          end
+
           draw(resolved, index)
+        end
+
+        def run_procedure(procedure, op, index)
+          # Bound branching within one call. Independent repetitions of a
+          # drawing must not exhaust the allowance for the rest of the page.
+          @remaining_steps = [100_000, procedure.body.size * 16].max
+          catch(:execution_limit) { return invoke(procedure, index, 0) }
+
+          # Discard the interrupted call, including unmatched graphics saves.
+          rollback(@checkpoint) if @checkpoint
+          unsupported(op, index)
+        ensure
+          @checkpoint = nil
+        end
+
+        def invoke(procedure, index, depth)
+          # Count the extra nodes introduced by replacing the call. A
+          # single-operator alias adds no work beyond the original token.
+          expansion = [procedure.body.size - 1, 0].max
+          throw :execution_limit if depth >= 64 || expansion > @remaining_steps
+
+          @remaining_steps -= expansion
+          # A chain of single-token aliases cannot change state before
+          # calling another procedure. Snapshot only at the first real expansion.
+          @checkpoint ||= checkpoint if expansion.positive?
+          procedure.body.each { |node| execute(node, index, depth + 1) }
+        end
+
+        def checkpoint
+          Checkpoint.new(@path.dup, @font, @matrix, @states.dup, @operands.checkpoint,
+                         canvas.stream.stream, warnings.size)
+        end
+
+        def rollback(saved)
+          @path = saved.path
+          @font = saved.font
+          @matrix = saved.matrix
+          @states = saved.states
+          @operands.rollback(saved.operands)
+          canvas.stream.stream = saved.content
+          warnings.slice!(saved.warning_count..)
         end
 
         def draw(op, index)
@@ -101,9 +150,9 @@ module Eikogram
 
         def save_state(include_vm: false)
           # Only save/restore roll back definitions and writes to PostScript arrays.
-          names = @operands.names.dup if include_vm
+          dictionaries = @operands.save_dictionaries if include_vm
           matrices = @operands.matrices.dup if include_vm
-          state = State.new(@path.dup, @font, @matrix, names, matrices)
+          state = State.new(@path.dup, @font, @matrix, dictionaries, matrices)
           @states << state
           canvas.save_graphics_state
           state
@@ -112,9 +161,10 @@ module Eikogram
         def restore_state(grestore: false)
           state = @states.last
           # grestore resets to a save boundary without consuming the save.
-          keep = grestore && state.names
+          keep = grestore && state.dictionaries
           @states.pop unless keep
-          @path = keep ? state.path.dup : state.path
+          # A procedure checkpoint may still reference a popped state.
+          @path = state.path.dup
           @font = state.font
           @matrix = state.matrix
           canvas.emit_op(Content::Operator::RestoreGraphicsState)
@@ -128,7 +178,7 @@ module Eikogram
           return unsupported(op, index) unless depth
 
           restore_state while @states.size > depth
-          @operands.names.replace(saved.names)
+          @operands.restore_dictionaries(saved.dictionaries)
           @operands.matrices.replace(saved.matrices)
         end
 

@@ -531,6 +531,448 @@ RSpec.describe Eikogram::Pdf::Projection::PostScript do
     end
   end
 
+  context "with bound path procedures" do
+    let(:source) do
+      <<~PS
+        %!PS-Adobe-3.0 EPSF-3.0
+        %%BoundingBox: 0 0 100 100
+        %%EndComments
+        /m { moveto } bind def /l { lineto } bind def
+        /h { closepath } bind def /f { fill } bind def
+        newpath 10 10 m 90 10 l 90 90 l h f
+      PS
+    end
+
+    it_behaves_like "a single-page projection", [0, 0, 100, 100]
+
+    it "consumes the caller's coordinates and fills the triangle" do
+      expect(content).to eq("10 10 m\n90 10 l\n90 90 l\nh\nf\n")
+    end
+  end
+
+  context "with a large path drawn through bound aliases" do
+    let(:source) do
+      lines = "1 1 l\n" * 100_001
+      "/m { moveto } bind def /l { lineto } bind def /S { stroke } bind def 0 0 m\n#{lines}S 10 10 m 20 20 l S"
+    end
+
+    it "paints every segment and continues with the second stroke" do
+      drawing = projection.document.pages.first.decoded_content
+      expect(drawing.scan(" l\n").size).to eq(100_002)
+      expect(drawing.scan("S\n").size).to eq(2)
+      expect(drawing).to end_with("S\n10 10 m\n20 20 l\nS\n")
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with Cairo's rectangle procedure" do
+    let(:source) do
+      <<~PS
+        /f { fill } bind def
+        /re { exch dup neg 3 1 roll 5 3 roll moveto 0 rlineto
+              0 exch rlineto 0 rlineto closepath } bind def
+        10 10 20 30 re f
+      PS
+    end
+
+    it "uses the width and height to draw all four sides" do
+      expect(content).to eq("10 10 m\n30 10 l\n30 40 l\n10 40 l\nh\nf\n")
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with a procedure returning a distance" do
+    let(:source) do
+      <<~PS
+        /inch { 72 mul } def
+        /Helvetica findfont 0.5 inch scalefont setfont
+        0.25 inch 1 inch moveto (Hi) show
+      PS
+    end
+
+    it "uses the returned points for the font size and both coordinates" do
+      expect(content).to include("1 0 0 1 18 72 Tm\n/F1 36 Tf\n(Hi) Tj")
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with a Cairo-style prolog and a nested drawing procedure" do
+    let(:source) do
+      <<~PS
+        /q { gsave } bind def /Q { grestore } bind def
+        /cm { 6 array astore concat } bind def
+        /m { moveto } bind def /l { lineto } bind def
+        /c { curveto } bind def /S { stroke } bind def
+        /outline { 1 2 m 3 4 l 5 6 7 8 9 10 c S } def
+        q 1 0 0 -1 0 721 cm outline Q
+        outline
+      PS
+    end
+
+    it "replays the same path inside and outside the flipped coordinate system" do
+      path = "1 2 m\n3 4 l\n5 6 7 8 9 10 c\nS\n"
+      expect(content).to eq("q\n1 0 0 -1 0 721 cm\n#{path}Q\n#{path}")
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with a redefined painting operator" do
+    let(:source) { "/fill { stroke } bind def /paint { fill } def 10 10 moveto 90 90 lineto paint" }
+
+    it "looks up the built-in name before painting the line" do
+      expect(content).to eq("10 10 m\n90 90 l\nS\n")
+      expect(projection.warnings).to be_empty
+    end
+
+    context "when bind runs after the redefinition" do
+      let(:source) { "/fill { stroke } bind def /paint { fill } bind def 10 10 moveto 90 90 lineto paint" }
+
+      it "leaves the user-defined name executable" do
+        expect(content).to eq("10 10 m\n90 90 l\nS\n")
+        expect(projection.warnings).to be_empty
+      end
+    end
+
+    context "when bind runs before the redefinition" do
+      let(:source) { "/paint { fill } bind def /fill { stroke } bind def 10 10 moveto 90 10 lineto 90 90 lineto paint" }
+
+      it "retains the original fill operator" do
+        expect(content).to eq("10 10 m\n90 10 l\n90 90 l\nf\n")
+        expect(projection.warnings).to be_empty
+      end
+    end
+  end
+
+  context "with a painting procedure defined inside another procedure" do
+    { "bind def" => "f", "def" => "S" }.each do |definition, paint|
+      context "when setup uses #{definition}" do
+        let(:source) do
+          <<~PS
+            /setup { /paint { fill } def } #{definition}
+            /fill { stroke } def setup
+            0 0 moveto 10 0 lineto 10 10 lineto closepath paint
+          PS
+        end
+
+        it "emits #{paint} for the triangle after fill is redefined" do
+          expect(content).to eq("0 0 m\n10 0 l\n10 10 l\nh\n#{paint}\n")
+          expect(projection.warnings).to be_empty
+        end
+      end
+    end
+  end
+
+  context "with a procedure redefined after save" do
+    let(:source) do
+      <<~PS
+        /paint { rectfill } def
+        /saved save def /paint { rectstroke } def
+        1 2 3 4 paint saved restore 5 6 7 8 paint
+      PS
+    end
+
+    it "uses the restored definition even when the parser saw the newer body" do
+      expect(content).to eq("q\n1 2 3 4 re\nS\nQ\n5 6 7 8 re\nf\n")
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with excessive procedure expansion before a drawing" do
+    def branching_prolog
+      levels = (1..17).map { |n| "/p#{n} { p#{n - 1} p#{n - 1} } def" }
+      "/p0 {} def #{levels.join(' ')}"
+    end
+
+    let(:source) { "#{branching_prolog} /S { stroke } bind def p17 1 2 moveto 3 4 lineto S" }
+
+    it "limits expansion at the call site and still executes the stroke alias" do
+      expect(content).to eq("1 2 m\n3 4 l\nS\n")
+      expect(projection.warnings.map(&:operator)).to eq(["p17"])
+    end
+
+    context "when the expansion limit interrupts a translated marker" do
+      let(:source) do
+        <<~PS
+          #{branching_prolog}
+          /line { 10 10 moveto 20 20 lineto stroke } def
+          /marker { gsave 50 50 translate 1 dict begin /line {} def p17 end grestore } def
+          marker line
+        PS
+      end
+
+      it "rolls back the marker's graphics and dictionary stacks and runs the next procedure" do
+        expect(projection.warnings.map(&:operator)).to eq(["marker"])
+        expect(content).to eq("10 10 m\n20 20 l\nS\n")
+      end
+    end
+  end
+
+  context "with a recursive procedure" do
+    let(:source) { "/again { again } def again" }
+
+    it "bounds execution and reports the top-level call site" do
+      expect(projection.warnings).to eq([described_class::UnsupportedOperator.new(operator: "again", body_index: 3)])
+    end
+
+    context "when a nested call changes the caller's state before recursing" do
+      let(:source) do
+        <<~PS
+          /x 20 def /again { again } def
+          /marker { /x 90 def 50 50 translate newpath 1 1 2 2 rectfill 80 again } def
+          gsave 10 10 moveto 15 marker x lineto stroke grestore
+        PS
+      end
+
+      it "discards partial paint and preserves the path, operands and definitions" do
+        expect(content).to eq("q\n10 10 m\n15 20 l\nS\nQ\n")
+        expect(projection.warnings.map(&:operator)).to eq(["marker"])
+      end
+    end
+  end
+
+  context "with many independent calls to a translated marker" do
+    let(:source) do
+      <<~PS
+        %!PS-Adobe-3.0
+        %%BoundingBox: 0 0 100 100
+        %%EndComments
+        /shape { #{'0 0 moveto 1 1 lineto newpath ' * 12} 1 2 3 4 rectfill } def
+        /marker { gsave 50 50 translate shape grestore } def
+        /line { 10 10 moveto 20 20 lineto stroke } def
+        #{'marker ' * 2000}
+        line
+      PS
+    end
+
+    it "paints all markers and draws the final stroke in page coordinates" do
+      markers = "q\n1 0 0 1 50 50 cm\n1 2 3 4 re\nf\nQ\n" * 2000
+      expect(content).to eq("#{markers}10 10 m\n20 20 l\nS\n")
+      expect(projection.warnings).to be_empty
+    end
+  end
+
+  context "with definitions in a local dictionary" do
+    it "restores the built-in scale operator" do
+      source = "1 dict begin /scale 2 def end 2 2 scale 0 0 moveto 90 0 lineto 90 90 lineto stroke"
+      adapter = described_class.new(Eikogram::Ps.parse(source))
+      expect(adapter.document.pages.first.decoded_content).to eq("2 0 0 2 0 0 cm\n0 0 m\n90 0 l\n90 90 l\nS\n")
+    end
+
+    it "restores the built-in fill operator" do
+      source = "1 dict begin /fill 1 def end 0 0 moveto 90 0 lineto 90 90 lineto fill"
+      adapter = described_class.new(Eikogram::Ps.parse(source))
+      expect(adapter.document.pages.first.decoded_content).to eq("0 0 m\n90 0 l\n90 90 l\nf\n")
+    end
+
+    it "discards the parser's reference to a local procedure after end" do
+      source = "1 dict begin /fill { stroke } def end 0 0 moveto 90 0 lineto 90 90 lineto fill"
+      adapter = described_class.new(Eikogram::Ps.parse(source))
+      expect(adapter.document.pages.first.decoded_content).to eq("0 0 m\n90 0 l\n90 90 l\nf\n")
+    end
+
+    it "restores stack operators hidden by local procedures" do
+      source = "1 dict begin /mul { add } def end 5 10 mul 20 moveto 60 60 lineto stroke"
+      adapter = described_class.new(Eikogram::Ps.parse(source))
+      expect(adapter.document.pages.first.decoded_content).to eq("50 20 m\n60 60 l\nS\n")
+    end
+  end
+
+  context "with numeric definitions in persistent dictionaries" do
+    {
+      "userdict" => "userdict begin /a 10 def end a a moveto 90 90 lineto stroke",
+      "globaldict" => "globaldict begin /a 10 def end a a moveto 90 90 lineto stroke",
+      "currentdict" => "10 dict begin /a 10 def currentdict end begin a a moveto 90 90 lineto stroke end",
+      "a reopened dictionary" => "/D 10 dict def D begin /a 10 def end D begin a a moveto 90 90 lineto stroke end",
+    }.each do |scope, program|
+      it "keeps the path origin defined in #{scope}" do
+        adapter = described_class.new(Eikogram::Ps.parse(program))
+        expect(adapter.document.pages.first.decoded_content).to eq("10 10 m\n90 90 l\nS\n")
+      end
+    end
+  end
+
+  context "with a global procedure shadowed in userdict" do
+    let(:source) do
+      <<~PS
+        globaldict begin /paint { rectfill } def end
+        userdict begin /paint { rectstroke } def end
+        globaldict begin 1 2 3 4 paint end 5 6 7 8 paint
+      PS
+    end
+
+    it "finds the definition in the topmost dictionary" do
+      expect(content).to eq("1 2 3 4 re\nf\n5 6 7 8 re\nS\n")
+    end
+  end
+
+  context "with a dictionary reopened after the prolog" do
+    {
+      "userdict put" => ["userdict /D 10 dict put D begin", "end D begin"],
+      "a dictionary literal" => ["/D << >> def D begin", "end D begin"],
+      "readonly def" => ["/D 5 dict dup begin", "end readonly def D begin"],
+      "load" => ["/D 10 dict def /D load begin", "end /D load begin"],
+      "a where guard" => ["/D where { pop } { /D 10 dict def } ifelse D begin", "end D begin"],
+      "systemdict" => ["systemdict begin", "end systemdict begin"],
+    }.each do |form, (open, reopen)|
+      it "retains coordinates defined through #{form}" do
+        program = "#{open} /x 10 def #{reopen} x x moveto 90 90 lineto stroke end"
+        adapter = described_class.new(Eikogram::Ps.parse(program))
+        expect(adapter.document.pages.first.decoded_content).to eq("10 10 m\n90 90 l\nS\n")
+      end
+
+      it "executes procedures defined through #{form}" do
+        program = "#{open} /m { moveto } bind def #{reopen} 10 10 m 90 90 lineto stroke end"
+        adapter = described_class.new(Eikogram::Ps.parse(program))
+        expect(adapter.document.pages.first.decoded_content).to eq("10 10 m\n90 90 l\nS\n")
+      end
+    end
+
+    context "when the guard finds an existing dictionary" do
+      let(:source) do
+        <<~PS
+          /D << /x 10 /m { moveto } >> def
+          90 90 /D where { pop } { /D 10 dict def } ifelse
+          D begin x x m lineto stroke end
+        PS
+      end
+
+      it "uses the original entries and removes the dictionary returned by where" do
+        expect(content).to eq("10 10 m\n90 90 l\nS\n")
+      end
+    end
+
+    context "when the guard checks for a built-in operator" do
+      let(:source) do
+        <<~PS
+          /moveto where { pop /D << /x 10 >> def } { /D << /x 50 >> def } ifelse
+          D begin x x moveto 90 90 lineto stroke end
+        PS
+      end
+
+      it "selects the branch for names in systemdict" do
+        expect(content).to eq("10 10 m\n90 90 l\nS\n")
+      end
+    end
+
+    context "with an alias for a readonly dictionary" do
+      let(:source) do
+        <<~PS
+          /D << /x 10 >> def /alias D readonly def
+          D /x 50 put alias begin /x 60 def x x moveto 90 90 lineto stroke end
+        PS
+      end
+
+      it "keeps the original entries and reports writes through both names" do
+        expect(content).to eq("10 10 m\n90 90 l\nS\n")
+        expect(projection.warnings.map(&:operator)).to include("put", "def")
+      end
+    end
+  end
+
+  context "with a prolog in a named dictionary" do
+    let(:source) do
+      <<~PS
+        /mpldict 11 dict def mpldict begin
+        /_d { bind def } bind def
+        /m { moveto } _d /l { lineto } _d /cl { closepath } _d
+        end
+        mpldict begin 10 10 m 90 10 l 90 90 l cl fill end
+      PS
+    end
+
+    it "runs the prolog procedures when the drawing reopens the dictionary" do
+      expect(content).to eq("10 10 m\n90 10 l\n90 90 l\nh\nf\n")
+    end
+  end
+
+  context "with a saved dictionary and an alias" do
+    let(:source) do
+      <<~PS
+        /D 10 dict def /other D def
+        D begin /a 10 def end
+        save other begin /a 20 def end D begin a a moveto 30 30 lineto stroke end restore
+        other begin a a moveto 90 90 lineto stroke end
+      PS
+    end
+
+    it "rolls back writes through either name when the dictionary is closed" do
+      expect(content).to eq("q\n20 20 m\n30 30 l\nS\nQ\n10 10 m\n90 90 l\nS\n")
+    end
+  end
+
+  context "when the dictionary stack changes between save and restore" do
+    let(:source) do
+      <<~PS
+        /D 10 dict def
+        D begin /paint { rectfill } def end
+        save D begin /paint { rectstroke } def restore
+        1 2 3 4 paint end
+      PS
+    end
+
+    it "keeps a pre-existing dictionary open and restores its procedure" do
+      expect(content).to eq("q\nQ\n1 2 3 4 re\nf\n")
+    end
+
+    context "when a dictionary was closed after save" do
+      let(:source) do
+        <<~PS
+          /paint { rectstroke } def
+          10 dict begin /paint { rectfill } def
+          save end restore 1 2 3 4 paint
+        PS
+      end
+
+      it "leaves the enclosing procedure visible" do
+        expect(content).to eq("q\nQ\n1 2 3 4 re\nS\n")
+      end
+    end
+  end
+
+  context "with a procedure installed through userdict" do
+    let(:source) { "userdict begin /m { moveto } def end 1 1 m 5 5 lineto stroke" }
+
+    it "finds the procedure after end" do
+      expect(content).to eq("1 1 m\n5 5 l\nS\n")
+    end
+  end
+
+  context "with an unresolved numeric redefinition" do
+    let(:source) { "/x 10 def /x currentlinewidth def x x moveto 50 50 lineto stroke" }
+
+    it "warns at both uses and skips the move instead of reusing the old number" do
+      expect(content).to eq("50 50 l\nS\n")
+      expect(projection.warnings.map(&:operator)).to end_with(%w[x x moveto])
+    end
+  end
+
+  context "with an unresolved procedure redefinition" do
+    let(:source) { "/p { stroke } def /p /fill load def 0 0 moveto 9 0 lineto 9 9 lineto p" }
+
+    it "warns at the call instead of executing the old stroke" do
+      expect(content).to be_empty
+      expect(projection.warnings.map(&:operator)).to end_with(["p"])
+    end
+  end
+
+  context "with an unresolved argument assigned inside a procedure" do
+    let(:source) { "/w 5 def /box { /w exch def 0 0 moveto w 0 lineto stroke } def 40 box currentlinewidth box" }
+
+    it "draws only the first line and warns at the unresolved width" do
+      expect(content).to eq("0 0 m\n40 0 l\nS\n0 0 m\nS\n")
+      expect(projection.warnings.map(&:operator)).to end_with(%w[w lineto])
+    end
+  end
+
+  context "with an unresolved definition of a built-in" do
+    let(:source) { "/fill /fill load def 0 0 moveto 90 0 lineto 90 90 lineto fill" }
+
+    it "reports the unsupported expression and keeps the fill operator available" do
+      expect(content).to eq("0 0 m\n90 0 l\n90 90 l\nf\n")
+      expect(projection.warnings.map(&:operator)).to eq(%w[load def])
+    end
+  end
+
   context "with numeric definitions" do
     let(:source) { "/a 10 def a a moveto /b a 2 mul 5 add def b a lineto stroke" }
 
