@@ -52,6 +52,20 @@ module Eikogram
           Eikogram::Pdf.context.mark_loaded(REGISTRY_KEY)
         end
 
+        # The configured decoded-byte cap for one filter (s7.4: expanding
+        # filters must not allocate past the caller's bound).
+        def decoded_limit(document, filter_name)
+          config = document&.config || Eikogram::Pdf::Configuration::DEFAULTS
+          limit = config["filter.max_decoded_bytes"]
+          unless limit.is_a?(Integer) && limit >= 0
+            raise Eikogram::Pdf::FilterError.new(
+              "#{filter_name} decoded byte limit must be a non-negative integer",
+              filter_name: filter_name
+            )
+          end
+          limit
+        end
+
         def apply(bytes, filters:, parms:, direction:, document: nil)
           eager_load!
           return bytes if filters.empty?

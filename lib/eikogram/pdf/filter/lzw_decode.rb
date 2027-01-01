@@ -15,8 +15,9 @@ module Eikogram
         INITIAL_DICT_SIZE = 258
 
         class << self
-          def decoder(bytes, parms, _document)
-            decoded = decompress(bytes)
+          def decoder(bytes, parms, document)
+            limit = Eikogram::Pdf::Filter.decoded_limit(document, "LZWDecode")
+            decoded = decompress(bytes, limit)
             apply_predictor(decoded, parms)
           end
 
@@ -29,7 +30,7 @@ module Eikogram
 
           private
 
-          def decompress(bytes)
+          def decompress(bytes, limit)
             out = +""
             table = build_initial_table
             next_code = INITIAL_DICT_SIZE
@@ -60,6 +61,12 @@ module Eikogram
                     filter_name: "LZWDecode"
                   )
                 end
+              if entry.bytesize > limit - out.bytesize
+                raise Eikogram::Pdf::FilterError.new(
+                  "LZWDecode decoded byte limit exceeded (#{limit})",
+                  filter_name: "LZWDecode"
+                )
+              end
               out << entry
               if prev && next_code < 4096
                 table << prev + entry.byteslice(0, 1)

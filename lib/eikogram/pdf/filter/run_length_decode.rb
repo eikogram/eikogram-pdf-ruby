@@ -11,8 +11,9 @@ module Eikogram
         register_as "RunLengthDecode"
 
         class << self
-          def decoder(bytes, _parms, _document)
-            out = +""
+          def decoder(bytes, _parms, document)
+            limit = Eikogram::Pdf::Filter.decoded_limit(document, "RunLengthDecode")
+            out = +"".b
             i = 0
             bs = bytes.bytes
             while i < bs.length
@@ -21,15 +22,29 @@ module Eikogram
               case n
               when 128 then break
               when 0..127
-                out << bs[i, n + 1].pack("C*")
+                chunk = bs[i, n + 1].to_a.pack("C*").b
+                check_limit!(out, chunk.bytesize, limit)
+                out << chunk
                 i += n + 1
               when 129..255
                 count = 257 - n
-                out << (bs[i] || 0).chr * count if count.positive? && bs[i]
+                if count.positive? && bs[i]
+                  check_limit!(out, count, limit)
+                  out << bs[i].chr * count
+                end
                 i += 1
               end
             end
             out.force_encoding(Encoding::BINARY)
+          end
+
+          def check_limit!(out, addition, limit)
+            return if addition <= limit - out.bytesize
+
+            raise Eikogram::Pdf::FilterError.new(
+              "RunLengthDecode decoded byte limit exceeded (#{limit})",
+              filter_name: "RunLengthDecode"
+            )
           end
 
           def encoder(bytes, _parms, _document)
