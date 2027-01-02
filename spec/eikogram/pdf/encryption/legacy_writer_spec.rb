@@ -4,10 +4,33 @@ require "spec_helper"
 require "base64"
 
 RSpec.describe "PDFs encrypted by the 0.8.20 writer" do
-  def read_title(fixture)
+  def open_legacy(fixture)
     bytes = Base64.decode64(read_fixture("pdfs", "encryption", "#{fixture}.pdf.b64"))
-    document = Eikogram::Pdf.parse(bytes, config: { "encryption.password" => "reader" })
-    document.metadata[:Title]
+    Eikogram::Pdf.parse(bytes, config: { "encryption.password" => "reader" })
+  end
+
+  def read_title(fixture)
+    open_legacy(fixture).metadata[:Title]
+  end
+
+  it "refuses to write unread ciphertext if /Encrypt was removed directly" do
+    document = open_legacy("legacy-40")
+    document.trailer.delete(:Encrypt)
+
+    expect { document.write(io: StringIO.new) }
+      .to raise_error(Eikogram::Pdf::EncryptionError, /missing \/Encrypt/)
+  end
+
+  %w[legacy-40 legacy-128 legacy-256 legacy-cli-40 legacy-cli-128].each do |fixture|
+    it "rejects decrypt! before the first read of #{fixture} and keeps the write guard intact" do
+      document = open_legacy(fixture)
+
+      expect { document.decrypt! }
+        .to raise_error(Eikogram::Pdf::EncryptionError, /unsupported legacy eikogram-pdf encryption/)
+      expect(document.encryption).to be_encrypted
+      expect { document.write(io: StringIO.new) }
+        .to raise_error(Eikogram::Pdf::EncryptionError, /unsupported legacy eikogram-pdf encryption/)
+    end
   end
 
   # Generated with the 0.8.20 gem, one blank page, Title "confidential title",

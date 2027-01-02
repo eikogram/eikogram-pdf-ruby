@@ -55,7 +55,10 @@ module Eikogram
           return obj if Eikogram::Pdf::Encryption.exempt_object?(document, obj)
 
           handler = document.encryption.reader_handler
-          return obj if handler.nil?
+          unless handler
+            raise Eikogram::Pdf::EncryptionError,
+                  "encrypted source is missing /Encrypt while loading object #{obj.oid}"
+          end
 
           Eikogram::Pdf::Encryption::ValueStrings.decrypt!(obj.value, obj.oid, gen, handler)
           if obj.is_a?(Eikogram::Pdf::Model::Cos::Stream) && obj.stream

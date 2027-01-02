@@ -90,19 +90,26 @@ module Eikogram
           end
         end
 
-        # Remove /Encrypt from the trailer (decrypt use case). Returns
-        # self for chaining; use encrypted? to check the result.
+        # Verify the source and decrypt its lazy objects before removing
+        # /Encrypt. A failed read must leave the trailer and password intact.
         def decrypt!
           trailer = document.trailer
-          if trailer && trailer[:Encrypt]
-            if trailer.is_a?(Eikogram::Pdf::Model::Cos::Dictionary)
-              trailer.value.delete(:Encrypt)
-            else
-              trailer.delete(:Encrypt)
+          return self unless trailer && trailer[:Encrypt]
+
+          if document.xref
+            reader_handler
+            document.each_indirect_object do |_object|
+              # Loading the object caches its decrypted strings and stream.
             end
-            document.config["encryption.handler"] = nil
-            document.config["encryption.password"] = nil
           end
+
+          if trailer.is_a?(Eikogram::Pdf::Model::Cos::Dictionary)
+            trailer.value.delete(:Encrypt)
+          else
+            trailer.delete(:Encrypt)
+          end
+          document.config["encryption.handler"] = nil
+          document.config["encryption.password"] = nil
           @reader_handler = nil
           self
         end

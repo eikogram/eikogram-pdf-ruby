@@ -35,6 +35,29 @@ RSpec.describe "encrypted round trip" do
 
   [256, 128, 40].each do |bits|
     describe "#{bits}-bit" do
+      it "decrypts unread strings and streams before writing a plaintext copy" do
+        doc = build_document(title: "confidential title")
+        doc.encrypt!(user_password: "reader", bits: bits)
+        reopened = write_and_reopen(doc, password: "reader")
+
+        reopened.decrypt!
+        plaintext = write_and_reopen(reopened, password: "")
+
+        expect(plaintext.encryption).not_to be_encrypted
+        expect(plaintext.metadata[:Title]).to eq("confidential title")
+        expect(plaintext.pages.map(&:decoded_content)).to match([include("Secret page 1"), include("Secret page 2")])
+      end
+
+      it "keeps the encryption settings when decrypt! receives the wrong password" do
+        doc = build_document(title: "confidential title")
+        doc.encrypt!(user_password: "reader", bits: bits)
+        reopened = write_and_reopen(doc, password: "wrong")
+
+        expect { reopened.decrypt! }.to raise_error(Eikogram::Pdf::EncryptionError, /password/)
+        expect(reopened.encryption).to be_encrypted
+        expect(reopened.config["encryption.password"]).to eq("wrong")
+      end
+
       it "round-trips strings and content streams through decrypt" do
         doc = build_document(title: "confidential title")
         doc.encrypt!(user_password: "s3cret", owner_password: "s3cret", bits: bits)
