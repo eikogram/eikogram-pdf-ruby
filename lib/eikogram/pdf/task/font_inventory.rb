@@ -34,8 +34,7 @@ module Eikogram
           entries.values
         end
 
-        private
-
+        # Describe one selected font without scanning other page resources.
         def describe_font(reference)
           entry = Entry.new(embedded: false, page_indices: [])
           value = @resources.dictionary(reference)
@@ -59,6 +58,8 @@ module Eikogram
           # Keep the resource visible even if resolution or classification fails.
           entry
         end
+
+        private
 
         def font_model(value, subtype)
           value = value.dup

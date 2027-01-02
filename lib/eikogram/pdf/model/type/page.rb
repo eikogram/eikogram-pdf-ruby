@@ -76,6 +76,11 @@ module Eikogram
             inheritable(:Resources)
           end
 
+          # Inventory the drawing channels used by this page and its forms.
+          def fidelity
+            Eikogram::Pdf::Fidelity.for_page(self)
+          end
+
           def media_box=(box)
             value[:MediaBox] = box
           end

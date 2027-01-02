@@ -230,14 +230,18 @@ module Eikogram
         # geometry accessors. Subclasses override to render or extract.
         def inline_image(_image); end
 
+        # Called while the stream that issued the warning is still active.
+        def unsupported_operator(_warning); end
+
         private
 
         def walk(io_or_string)
           parser = Parser.parse(io_or_string, config: @config)
           parser.each_invocation do |op_class, operands|
             if op_class.is_a?(Operator::Unknown)
-              @warnings << UnsupportedOperator.new(operator: op_class.name, page: @warning_page,
-                                                   offset: op_class.offset)
+              warning = UnsupportedOperator.new(operator: op_class.name, page: @warning_page, offset: op_class.offset)
+              @warnings << warning
+              unsupported_operator(warning)
               next
             end
 

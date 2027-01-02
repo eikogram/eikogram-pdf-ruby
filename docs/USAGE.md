@@ -250,6 +250,22 @@ colour space or XObject once. ICC, Separation and DeviceN spaces also fill
 their `base`. Forms report `bbox` and their transparency `group`.
 `page_indices` are zero-based.
 
+## Comparing page fidelity
+
+Call `page.fidelity` before and after a transformation to compare the
+channels used by the drawing. Each call walks the page and the forms it
+invokes, including soft-mask groups. The returned frozen hash lists
+`:fonts`, `:color_spaces` and `:transparency_groups` once per distinct
+selection, sorted by resource path and description. A `:resource` path
+of `[:Stamp, :F1]` identifies font `/F1` inside form `/Stamp`. An empty
+path refers to the page itself.
+
+`:clipping_paths` and `:unsupported_operators` preserve drawing order and
+repetitions. Each clip records its winding rule and path commands, including
+the transformation matrix in effect at each command. Form bounding boxes
+also contribute clips. Each unsupported operator carries its name and byte
+offset within the decoded page or form content.
+
 ## Walking Content with a Processor (gs, sh, Do)
 
 `Content::Processor` walks a content stream, keeps the graphics state, and

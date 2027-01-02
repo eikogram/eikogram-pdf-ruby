@@ -1,0 +1,150 @@
+# frozen_string_literal: true
+
+module Eikogram
+  module Pdf
+    # A page's lossiness ledger. Resource paths are PDF names from the
+    # page down through any enclosing forms, so two local /F1s stay distinct.
+    # Selections are sets, while clips and unsupported operators are events
+    # in drawing order (byte offsets are local to the containing stream).
+    class Fidelity < Content::Processor
+      DEVICE_SPACES = { gray: :DeviceGray, rgb: :DeviceRGB, cmyk: :DeviceCMYK }.freeze
+      private_constant :DEVICE_SPACES
+
+      def self.for_page(page)
+        new(page).process(page.decoded_content).inventory
+      end
+
+      def initialize(page)
+        super(config: page.document&.config || Configuration.new, document: page.document, resources: page.resources)
+        @font_inventory = Task::FontInventory.new(document)
+        @space_inventory = Task::ColorSpaceInventory.new(document)
+        @scope = []
+        @fonts = Set.new
+        @spaces = Set.new
+        @groups = Set.new
+        @clips = []
+        @unsupported = []
+        group = transparency_group(page.group)
+        begin_transparency_group(group, graphics_state) if group
+      end
+
+      def inventory
+        Ractor.make_shareable(
+          { fonts: sorted(@fonts), color_spaces: sorted(@spaces), transparency_groups: sorted(@groups),
+            clipping_paths: @clips.dup, unsupported_operators: @unsupported.dup }
+        )
+      end
+
+      def unsupported_operator(warning)
+        @unsupported << { resource: @scope, operator: warning.operator, offset: warning.offset }
+      end
+
+      def update_text_state(**overrides)
+        super
+        name = overrides[:font_name]
+        record_font([*@scope, name], resource(:Font, name)) if name
+      end
+
+      def update_graphics_state(**overrides)
+        super
+        color = overrides[:fill_color] || overrides[:stroke_color]
+        record_color(color) if color
+        record_clip(overrides[:clip_path].last) if overrides[:clip_path]
+        record_font(@scope, overrides[:font].first) if overrides[:font]
+        @applied_mask = overrides[:soft_mask] if overrides.key?(:soft_mask)
+      end
+
+      def apply_extgstate(name)
+        in_resource(name) do
+          # Walk only a newly selected mask, after the processor has finished
+          # applying gs, so form depth and decode errors propagate normally.
+          @applied_mask = nil
+          super
+          record_mask(@applied_mask) if @applied_mask
+        end
+      end
+
+      def paint_xobject(name)
+        in_resource(name) { super }
+      end
+
+      def begin_transparency_group(group, _state)
+        @groups << { resource: @scope, kind: :Group, isolated: group.isolated, knockout: group.knockout,
+                     color_space: record_space(group.color_space) }
+      end
+
+      def draw_image(image, _state)
+        fields = dictionary(image)
+        record_space(fields[:ColorSpace])
+        mask = dictionary(fields[:SMask])
+        return unless mask
+
+        @groups << { resource: @scope, kind: :SMask, subtype: :Image }
+        record_space(mask[:ColorSpace])
+      end
+
+      def inline_image(image)
+        record_space(image.color_space || image.header[:ColorSpace])
+      end
+
+      def draw_shading(shading, _state)
+        record_space(shading.value[:ColorSpace])
+      end
+
+      private
+
+      def sorted(entries)
+        entries.sort_by { |entry| [entry.fetch(:resource, []).map(&:to_s), entry.values.map(&:to_s)] }
+      end
+
+      def in_resource(name)
+        previous = @scope
+        @scope = [*previous, name]
+        yield
+      ensure
+        @scope = previous
+      end
+
+      def resource(category, name)
+        fields = dictionary(resources) || {}
+        table = dictionary(fields[category]) || {}
+        table[name]
+      end
+
+      def record_font(path, font)
+        entry = @font_inventory.describe_font(font)
+        @fonts << entry.to_h.except(:page_indices).compact.merge(resource: path)
+      end
+
+      def record_color(color)
+        kind, name = color
+        record_space(kind == :color_space ? name : DEVICE_SPACES[kind])
+      end
+
+      def record_space(value)
+        space = plain(value)
+        return unless space.is_a?(Symbol) || space.is_a?(Array)
+
+        definition = resource(:ColorSpace, space) if space.is_a?(Symbol)
+        entry = @space_inventory.describe(definition && space, definition || space)
+        fields = entry.to_h.except(:name, :page_indices).compact
+        fields[:resource] = [*@scope, space] if definition
+        @spaces << fields
+        entry.family
+      end
+
+      def record_mask(mask)
+        subtype = plain(mask[:S])
+        @groups << { resource: @scope, kind: :SMask, subtype: subtype.is_a?(Symbol) ? subtype : nil }
+        form = resolve(mask[:G])
+        fields = dictionary(form)
+        paint_form(@scope.last, form, fields) if fields
+      end
+
+      def record_clip(clip)
+        path = clip[:path].map { |op, operands, matrix| [op, operands, matrix.to_a] }
+        @clips << { resource: @scope, rule: clip[:rule], path: path }
+      end
+    end
+  end
+end
