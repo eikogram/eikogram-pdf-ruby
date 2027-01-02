@@ -2,6 +2,7 @@
 
 require "openssl"
 require "digest"
+require "securerandom"
 
 module Eikogram
   module Pdf
@@ -50,12 +51,44 @@ module Eikogram
         v == 4 ? V4_AESV2_FILTERS : {}
       end
 
+      # Use the full hex identifier to distinguish new output from the
+      # legacy writer, which truncated the hex string to 16 characters.
+      def new_file_id
+        SecureRandom.hex(16).b
+      end
+
       # A direct /Encrypt dictionary is already a Hash. An indirect one
       # resolves to a COS dictionary wrapping the same kind of data.
       def dictionary_for(document)
         dictionary = document.resolve(document.trailer[:Encrypt])
-        dictionary.is_a?(Model::Cos::Dictionary) ? dictionary.value : dictionary
+        return dictionary unless dictionary.is_a?(Model::Cos::Dictionary)
+
+        if legacy_writer?(document.trailer[:ID], dictionary.value)
+          raise Eikogram::Pdf::EncryptionError,
+                "unsupported legacy eikogram-pdf encryption. Decrypt with the original gem version, " \
+                "then re-encrypt with the current version"
+        end
+        dictionary.value
       end
+
+      # The old writer had no format marker. Match its paired 16-character
+      # hex IDs, reserved /P bits and revision-specific dictionary together.
+      # RC4 has no padding check, so waiting for a decrypt error loses data.
+      def legacy_writer?(ids, dict)
+        return false unless ids.is_a?(Array) || ids.is_a?(Model::PdfArray)
+        return false unless ids[0].is_a?(String) && ids[0].match?(/\A[0-9a-f]{16}\z/) && ids[0] == ids[1]
+        return false unless dict[:Filter] == :Standard && dict[:P].is_a?(Integer) && dict[:P].allbits?(3)
+
+        case [dict[:V], dict[:R], dict[:Length]]
+        when [2, 3, 40], [4, 4, 128]
+          dict[:U].is_a?(String) && dict[:U].bytesize == 32 && dict[:U].end_with?("\0" * 16)
+        when [5, 6, 256]
+          !dict[:CF] && !dict[:StmF] && !dict[:StrF]
+        else
+          false
+        end
+      end
+      private_class_method :legacy_writer?
 
       # Objects whose bytes are never encrypted (both write and read
       # directions consult this): the indirect /Encrypt dictionary itself

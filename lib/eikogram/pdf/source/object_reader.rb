@@ -15,6 +15,9 @@ module Eikogram
         def initialize(document, xref)
           @document = document
           @xref = xref
+          # The writer can add /Encrypt before lazy reads of the original
+          # plaintext objects have finished.
+          @encrypted_source = document.encryption.encrypted?
           @cache = {}
           @objstm_cache = {}
         end
@@ -44,7 +47,7 @@ module Eikogram
         # only the containing ObjStm stream is encrypted — and the
         # /Encrypt dictionary is exempt (s7.6.3).
         def decrypt_loaded(obj, gen)
-          return obj if obj.nil?
+          return obj if obj.nil? || !@encrypted_source
           # The exemption check must precede handler construction:
           # building the handler resolves the /Encrypt dict through
           # this same funnel, which would recurse before the memo is

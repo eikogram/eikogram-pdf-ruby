@@ -119,14 +119,14 @@ module Eikogram
         private
 
         def ensure_id!
-          id0 = Digest::MD5.hexdigest(Time.now.to_s + rand.to_s)[0, 16]
+          id0 = Eikogram::Pdf::Encryption.new_file_id
           trailer = document.trailer
           if trailer.is_a?(Eikogram::Pdf::Model::Cos::Dictionary)
-            trailer.value[:ID] = [id0.b, id0.b]
+            trailer.value[:ID] = [id0, id0]
           else
-            trailer[:ID] = [id0.b, id0.b]
+            trailer[:ID] = [id0, id0]
           end
-          id0.b
+          id0
         end
 
         # RC4-based encryption for V2/V4 (40-bit or 128-bit).

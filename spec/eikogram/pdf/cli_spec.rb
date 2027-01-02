@@ -34,6 +34,18 @@ RSpec.describe "eikogram-pdf CLI" do
     expect(out).to match(/\Aeikogram-pdf \d+\.\d+\.\d+/)
   end
 
+  it "reads the title of a newly encrypted 40-bit CLI file without a legacy warning" do
+    input = File.join(tmpdir, "input.pdf")
+    output = File.join(tmpdir, "encrypted.pdf")
+    make_pdf(path: input)
+    _, status = run_cli("encrypt", input, output, "--bits", "40", "--password", "reader")
+    expect(status).to be_success
+
+    Eikogram::Pdf.open(output, config: { "encryption.password" => "reader" }) do |document|
+      expect(document.metadata[:Title]).to eq("Test PDF")
+    end
+  end
+
   it "info prints metadata and page count" do
     path = File.join(tmpdir, "a.pdf")
     make_pdf(path: path)

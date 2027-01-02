@@ -341,10 +341,8 @@ module Eikogram
       end
 
       def build_encrypt(doc, user_pw, owner_pw, perms, v:, r:, length:)
-        require "digest/md5"
-
-        id0 = Digest::MD5.hexdigest(Time.now.to_s + rand.to_s)[0, 16]
-        doc.trailer[:ID] = [id0.b, id0.b]
+        id0 = Eikogram::Pdf::Encryption.new_file_id
+        doc.trailer[:ID] = [id0, id0]
 
         # Compute /O entry (owner password hash).
         o_entry = compute_o_entry(user_pw, owner_pw, r, length)
@@ -403,8 +401,8 @@ module Eikogram
         o_hash = Digest::SHA256.digest(owner_pw + o_val_salt + u_hash)
         o_entry = o_hash + o_val_salt + o_key_salt
 
-        id0 = Digest::MD5.hexdigest(Time.now.to_s + rand.to_s)[0, 16]
-        doc.trailer[:ID] = [id0.b, id0.b]
+        id0 = Eikogram::Pdf::Encryption.new_file_id
+        doc.trailer[:ID] = [id0, id0]
 
         encrypt_dict = doc.add(
           { Filter: :Standard, V: 5, R: 6, Length: 256, P: perms,
