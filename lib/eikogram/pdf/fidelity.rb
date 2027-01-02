@@ -49,7 +49,12 @@ module Eikogram
       def update_text_state(**overrides)
         super
         name = overrides[:font_name]
-        record_font([*@scope, name], resource(:Font, name)) if name
+        return unless name
+
+        # Tf binds the font before a form can replace the resource dictionary.
+        font = dictionary(resource(:Font, name))
+        record_font([*@scope, name], font)
+        @graphics_state = @graphics_state.with(font: [font, @graphics_state.text_state.font_size].freeze) if font
       end
 
       # All clipping glyphs in one text object form a single intersection at ET.

@@ -302,6 +302,34 @@ RSpec.describe Pdfrb::Fidelity do
     expect(clips.map { |clip| clip[:path].first.last.last(2) }).to eq([[1, 2], [10, 2], [20, 2]])
   end
 
+  context "when a form shows text with the page's selected font" do
+    def inherited_font_inventory(resources)
+      glyph = stream("10 0 d0 /Sp cs 1 scn 0 0 5 5 re W n badop")
+      font = type3_font({ a: glyph })
+      form = stream("BT (a) Tj ET", Subtype: :Form, BBox: [0, 0, 10, 10], Resources: resources)
+      page[:Resources] = { Font: { T3: font.ref }, XObject: { Stamp: form } }
+      page[:Contents] = stream("/T3 9 Tf /Stamp Do")
+      Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity
+    end
+
+    it "walks the inherited Type 3 glyph without a form font resource" do
+      result = inherited_font_inventory({})
+      expect(result[:color_spaces]).to contain_exactly(include(resource: %i[Stamp T3 a Sp], family: :Separation))
+      expect(result[:clipping_paths]).to include(include(resource: %i[Stamp T3 a], rule: :nonzero))
+      expect(result[:unsupported_operators]).to contain_exactly(include(resource: %i[Stamp T3 a], operator: "badop"))
+      expect(result[:fonts]).to contain_exactly(include(resource: [:T3], subtype: :Type3))
+    end
+
+    it "keeps the page's font when the form defines the same name" do
+      other = type3_font({ a: stream("10 0 d0 0 g otherOp") })
+      result = inherited_font_inventory({ Font: { T3: other.ref } })
+      expect(result[:unsupported_operators]).to contain_exactly(include(resource: %i[Stamp T3 a], operator: "badop"))
+      expect(result[:color_spaces]).to contain_exactly(include(family: :Separation))
+      expect(result[:clipping_paths]).to include(include(resource: %i[Stamp T3 a], rule: :nonzero))
+      expect(result[:fonts]).to contain_exactly(include(resource: [:T3], subtype: :Type3))
+    end
+  end
+
   it "applies the recursion guard to Type 3 glyph procedures" do
     font = type3_font({ a: stream("10 0 d0 BT /T3 9 Tf (a) Tj ET") })
     font[:Resources] = { Font: { T3: font.ref } }
