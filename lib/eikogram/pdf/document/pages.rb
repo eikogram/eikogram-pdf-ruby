@@ -148,7 +148,12 @@ module Eikogram
           raise Eikogram::Pdf::Error, "Document has no Catalog" unless catalog
 
           ref = catalog.value[:Pages]
-          return document.object(ref) if ref
+          if ref
+            root = document.resolve(ref)
+            return root if root.is_a?(Eikogram::Pdf::Model::Cos::Dictionary) || root.is_a?(Hash)
+
+            raise Eikogram::Pdf::ValidationError.new("Catalog /Pages must resolve to a dictionary", field_name: :Pages)
+          end
 
           # No /Pages yet — seed an empty tree.
           root = document.add({ Type: :Pages, Kids: [], Count: 0 },

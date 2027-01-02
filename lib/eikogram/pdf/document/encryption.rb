@@ -77,32 +77,34 @@ module Eikogram
 
           @reader_handler ||= begin
             trailer = document.trailer
-            encrypt_dict = document.resolve(trailer[:Encrypt])
+            encrypt_dict = Eikogram::Pdf::Encryption.dictionary_for(document)
             handler = Eikogram::Pdf::Encryption::StandardSecurityHandler.new(
-              { Encrypt: encrypt_dict.value, ID: trailer[:ID] }
+              { Encrypt: encrypt_dict, ID: trailer[:ID] }
             )
             password = document.config["encryption.password"] || ""
             unless handler.verify_user_password?(password)
-              raise Eikogram::Pdf::EncryptionError,
+              raise Eikogram::Pdf::EncryptionError::InvalidPassword,
                     "document is encrypted and the password does not verify"
             end
             handler
           end
         end
 
-        # Remove /Encrypt from the trailer (decrypt use case). Returns
-        # self for chaining; use encrypted? to check the result.
+        # Verify the source and decrypt its lazy objects before removing
+        # /Encrypt. A failed read must leave the trailer and password intact.
         def decrypt!
           trailer = document.trailer
-          if trailer && trailer[:Encrypt]
-            if trailer.is_a?(Eikogram::Pdf::Model::Cos::Dictionary)
-              trailer.value.delete(:Encrypt)
-            else
-              trailer.delete(:Encrypt)
-            end
-            document.config["encryption.handler"] = nil
-            document.config["encryption.password"] = nil
+          return self unless trailer && trailer[:Encrypt]
+
+          load_encrypted_source
+
+          if trailer.is_a?(Eikogram::Pdf::Model::Cos::Dictionary)
+            trailer.value.delete(:Encrypt)
+          else
+            trailer.delete(:Encrypt)
           end
+          document.config["encryption.handler"] = nil
+          document.config["encryption.password"] = nil
           @reader_handler = nil
           self
         end
@@ -118,15 +120,27 @@ module Eikogram
 
         private
 
+        # Changing either /ID or /Encrypt invalidates the source key. Verify
+        # the original settings and finish lazy reads before changing either.
+        def load_encrypted_source
+          return unless document.xref && encrypted?
+
+          reader_handler
+          document.each_indirect_object do |_object|
+            # Loading the object caches its decrypted strings and stream.
+          end
+        end
+
         def ensure_id!
-          id0 = Digest::MD5.hexdigest(Time.now.to_s + rand.to_s)[0, 16]
+          load_encrypted_source
+          id0 = Eikogram::Pdf::Encryption.new_file_id
           trailer = document.trailer
           if trailer.is_a?(Eikogram::Pdf::Model::Cos::Dictionary)
-            trailer.value[:ID] = [id0.b, id0.b]
+            trailer.value[:ID] = [id0, id0]
           else
-            trailer[:ID] = [id0.b, id0.b]
+            trailer[:ID] = [id0, id0]
           end
-          id0.b
+          id0
         end
 
         # RC4-based encryption for V2/V4 (40-bit or 128-bit).
@@ -164,13 +178,7 @@ module Eikogram
             user_password: user_pw, owner_password: owner_pw,
             permissions: p_bits, id: id0
           )
-          dict = handler.encrypt_dict
-          register({ Filter: :Standard, V: dict[:V], R: dict[:R],
-                     Length: dict[:Length], P: p_bits,
-                     O: dict[:O], U: dict[:U], UE: dict[:UE],
-                     OE: dict[:OE], Perms: dict[:Perms] },
-                   user_password: user_pw,
-                   prebuilt_handler: handler)
+          register(handler.encrypt_dict, user_password: user_pw, prebuilt_handler: handler)
         end
 
         # Compute the /O entry per Algorithm 3 (owner password hash).
@@ -228,6 +236,7 @@ module Eikogram
           end
           document.config["encryption.handler"] = handler
           document.config["encryption.password"] = user_password
+          @reader_handler = nil
           dict
         end
       end

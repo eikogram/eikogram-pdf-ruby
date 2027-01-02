@@ -5,7 +5,62 @@ require "openssl"
 
 RSpec.describe Eikogram::Pdf::Encryption::StandardSecurityHandler do
   describe "V5 integration" do
+    it "verifies an independently built R5 /U and unwraps the file key from /UE" do
+      password = "reader".b
+      validation_salt = "validate".b
+      key_salt = "key-salt".b
+      file_key = (0...32).to_a.pack("C*")
+      u_entry = OpenSSL::Digest::SHA256.digest(password + validation_salt) + validation_salt + key_salt
+      cipher = OpenSSL::Cipher.new("AES-256-CBC")
+      cipher.encrypt
+      cipher.padding = 0
+      cipher.key = OpenSSL::Digest::SHA256.digest(password + key_salt)
+      cipher.iv = "\0" * 16
+      ue = cipher.update(file_key) + cipher.final
+      handler = described_class.new({ Encrypt: { V: 5, R: 5, Length: 256, U: u_entry, UE: ue } })
+
+      expect(handler.verify_user_password?("wrong")).to be(false)
+      expect(handler.verify_user_password?(password)).to be(true)
+      expect(handler.key).to eq(file_key)
+    end
+
+    it "verifies the empty user password on an independently written R6 document" do
+      root = Gem.loaded_specs.fetch("pdf-testsuite").full_gem_path
+      Eikogram::Pdf.open(File.join(root, "corpus/pdf20/encrypted-aes-256.pdf")) do |document|
+        handler = described_class.new(document.trailer)
+        expect(handler.verify_user_password?("")).to be true
+      end
+    end
+
+    { empty: "".b, short: "x" * 31, long: "x" * 33, non_string: 32 }.each do |kind, ue|
+      it "rejects a matching /U when /UE is #{kind.to_s.tr('_', '-')}" do
+        writer = described_class.for_v5(user_password: "reader", owner_password: "owner")
+        handler = described_class.new({ Encrypt: writer.encrypt_dict.merge(UE: ue) })
+
+        expect(handler.verify_user_password?("reader")).to be(false)
+        expect(handler.key).to be_nil
+      end
+    end
+
     describe ".for_v5" do
+      it "writes the little-endian permissions and metadata marker into /Perms" do
+        handler = described_class.for_v5(user_password: "reader", owner_password: "owner", permissions: -44)
+        dict = handler.encrypt_dict
+        cipher = OpenSSL::Cipher.new("AES-256-ECB")
+        cipher.decrypt
+        cipher.padding = 0
+        cipher.key = handler.key
+        plaintext = cipher.update(dict.fetch(:Perms)) + cipher.final
+
+        expect(plaintext.byteslice(0, 4)).to eq([dict.fetch(:P)].pack("V"))
+        expect(plaintext.byteslice(8, 4)).to eq("Tadb")
+      end
+
+      it "uses the file key directly for AESV3 regardless of object number or generation" do
+        handler = described_class.for_v5(user_password: "user", owner_password: "owner")
+        expect(handler.compute_object_key(19, 3)).to eq(handler.key)
+      end
+
       it "builds a handler with the right /Encrypt dict shape" do
         handler = described_class.for_v5(user_password: "user", owner_password: "owner")
         dict = handler.encrypt_dict

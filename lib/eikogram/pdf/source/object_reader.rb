@@ -15,6 +15,9 @@ module Eikogram
         def initialize(document, xref)
           @document = document
           @xref = xref
+          # Lazy reads belong to the original /Encrypt, even if the writer
+          # has since added or replaced the output encryption dictionary.
+          @source_encrypt = document.trailer&.[](:Encrypt)
           @cache = {}
           @objstm_cache = {}
         end
@@ -37,6 +40,23 @@ module Eikogram
           obj
         end
 
+        # Before opening an output file, check for unread source objects
+        # that still need the original /Encrypt. Both decrypt! and encrypt!
+        # cache those objects before changing the trailer.
+        def check_source_encryption!(oid = nil)
+          return unless @source_encrypt
+
+          encrypt = document.trailer[:Encrypt]
+          return if encrypt == @source_encrypt
+
+          oid ||= xref.entries.find { |id, entry| entry.in_use? && !@cache.key?(id) }&.first
+          return unless oid
+
+          problem = encrypt ? "changed" : "missing"
+          raise Eikogram::Pdf::EncryptionError,
+                "encrypted source has #{problem} /Encrypt while loading object #{oid}"
+        end
+
         # The single funnel for read-side decryption (s7.6.1): strings
         # in the object's dictionaries and the stream payload decrypt
         # with the per-object key as the object enters the Model.
@@ -44,7 +64,10 @@ module Eikogram
         # only the containing ObjStm stream is encrypted — and the
         # /Encrypt dictionary is exempt (s7.6.3).
         def decrypt_loaded(obj, gen)
-          return obj if obj.nil?
+          return obj if obj.nil? || !@source_encrypt
+
+          check_source_encryption!(obj.oid)
+
           # The exemption check must precede handler construction:
           # building the handler resolves the /Encrypt dict through
           # this same funnel, which would recurse before the memo is
@@ -52,9 +75,11 @@ module Eikogram
           return obj if Eikogram::Pdf::Encryption.exempt_object?(document, obj)
 
           handler = document.encryption.reader_handler
-          return obj if handler.nil?
+          value = Eikogram::Pdf::Encryption::ValueStrings.decrypt!(obj.value, obj.oid, gen, handler)
+          # Containers are decrypted in place. A standalone string returns
+          # new bytes that need their own wrapper before entering the cache.
+          return document.wrap(value, oid: obj.oid, gen: obj.gen) if value.is_a?(String)
 
-          Eikogram::Pdf::Encryption::ValueStrings.decrypt!(obj.value, obj.oid, gen, handler)
           if obj.is_a?(Eikogram::Pdf::Model::Cos::Stream) && obj.stream
             obj.stream = handler.decrypt_stream(obj.stream, obj.oid, gen)
           end

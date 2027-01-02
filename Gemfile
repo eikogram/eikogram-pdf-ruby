@@ -19,4 +19,7 @@ gem "eikogram-ps", require: false
 gem "json_schemer", "~> 2.0", require: false, group: :test
 gem "lens_core", github: "claricle/lens_core", branch: "main", require: false
 gem "lutaml", "~> 0.12.0" # the renamed lutaml-model (lutaml/lutaml v0.12.x)
+# The corpus has no gemspec. Bundler needs a version to expose the checkout.
+gem "pdf-testsuite", "0.0.0", github: "claricle/pdf-testsuite",
+                              ref: "50da5eb41099ee401837f980d0fcc177a3cc90ae", require: false, group: :test
 gem "simplecov", require: false, group: :test

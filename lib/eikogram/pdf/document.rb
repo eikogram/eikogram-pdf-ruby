@@ -231,12 +231,18 @@ module Eikogram
 
       # Write this document to +path+ (or any IO via +io:).
       def write(path = nil, io: nil)
-        target = io || (path && File.open(path, "wb"))
-        raise ArgumentError, "write needs a path or io:" unless target
+        raise ArgumentError, "write needs a path or io:" unless io || path
 
+        @object_reader&.check_source_encryption!
         fonts.subset_fonts! if config["writer.subset_fonts"] != false
-        Eikogram::Pdf::Writer.write(self, target)
-        target.close if path && io.nil? && target.is_a?(IO)
+        # Building the serializer checks encryption compatibility and the
+        # password before opening a potentially in-place destination.
+        writer = Eikogram::Pdf::Writer.new(self, io)
+        if io
+          writer.write
+        else
+          File.open(path, "wb") { |file| writer.write(file) }
+        end
         self
       end
 

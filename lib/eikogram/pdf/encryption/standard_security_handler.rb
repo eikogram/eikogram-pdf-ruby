@@ -47,23 +47,26 @@ module Eikogram
                                            validation_salt: u_validation_salt,
                                            key_salt: u_key_salt)
           o_entry = V5Writer.build_o_entry(owner_password: owner_password.to_s,
-                                           user_password: user_password.to_s,
+                                           u_entry: u_entry,
                                            validation_salt: o_validation_salt,
                                            key_salt: o_key_salt)
 
           u_intermediate = V5Writer.hash_v5(user_password.to_s, u_key_salt)
-          ue = V5Writer.aes_ecb_encrypt(file_key, u_intermediate)
+          ue = V5Writer.encrypt_file_key(file_key, u_intermediate)
 
-          o_intermediate = V5Writer.hash_v5(owner_password.to_s + user_password.to_s, o_key_salt)
-          oe = V5Writer.aes_ecb_encrypt(file_key, o_intermediate)
+          o_intermediate = V5Writer.hash_v5(owner_password.to_s, o_key_salt, u_entry)
+          oe = V5Writer.encrypt_file_key(file_key, o_intermediate)
 
-          perms_plain = "#{[permissions & 0xFFFFFFFF, 0xFFFFFFFF].pack('VV')}T#{SecureRandom.random_bytes(7)}"
+          perms_plain = "#{[permissions & 0xFFFFFFFF, 0xFFFFFFFF].pack('VV')}Tadb#{SecureRandom.random_bytes(4)}"
 
           encrypt_dict = {
             Filter: :Standard,
             V: 5,
             R: 6,
             Length: key_length * 8,
+            CF: { StdCF: { CFM: :AESV3, Length: 32 } },
+            StmF: :StdCF,
+            StrF: :StdCF,
             P: permissions,
             U: u_entry,
             O: o_entry,
@@ -89,14 +92,14 @@ module Eikogram
           _hash, validation_salt, _key_salt = V5Writer.extract_v5_salts(u_entry)
           return false unless validation_salt
 
-          candidate = V5Writer.hash_v5(password.to_s, validation_salt)
+          candidate = V5Writer.hash_v5(password.to_s, validation_salt, revision: @revision)
           stored_hash = u_entry.byteslice(0, 32)
           return false unless candidate[0, 32] == stored_hash
 
-          # Password verified — derive and stash the file key so the
-          # handler is immediately usable for decrypt/encrypt.
+          # A matching /U alone cannot decrypt the document without the
+          # file key wrapped in /UE.
           @key = compute_encryption_key_v5(password)
-          true
+          !@key.nil?
         end
 
         def compute_encryption_key(password)
@@ -127,51 +130,34 @@ module Eikogram
           hash[0, @key_length]
         end
 
-        # V5 key derivation: SHA-256 of (password + key_salt) gives an
-        # intermediate hash. AES-ECB-decrypt /UE with the intermediate
-        # to recover the file encryption key.
         def compute_encryption_key_v5(password)
-          u_entry = @encrypt[:U] || "".b
-          _hash, _vsalt, key_salt = V5Writer.extract_v5_salts(u_entry)
-          return nil unless key_salt
+          ue = @encrypt[:UE]
+          return unless ue.is_a?(String) && ue.bytesize == 32
 
-          intermediate = V5Writer.hash_v5(password.to_s, key_salt)
-          ue = @encrypt[:UE] || "".b
-          return nil if ue.bytesize != 32
-
-          V5Writer.aes_ecb_decrypt(ue, intermediate)
+          V5Writer.derive_file_key_v5(password: password.to_s, u_entry: @encrypt[:U], ue: ue, revision: @revision)
         end
 
-        def compute_object_key(oid, gen)
+        # ISO 32000, Algorithm 1: append the low three object bytes
+        # and two generation bytes, both least-significant byte first.
+        def compute_object_key(oid, gen, method = str_crypt_method)
           return compute_object_key_v5(oid, gen) if @version >= 5
 
           md5 = Digest::MD5.new
           md5.update(@key)
-          md5.update([oid].pack("V"))
+          md5.update([oid].pack("V")[0, 3])
           md5.update([gen].pack("v"))
-
-          if @version >= 4
-            md5.update("\xAA")
-          end
+          md5.update("sAlT") if method == :aes
 
           md5.digest[0, [@key_length + 5, 16].min]
         end
 
-        # V5 per-object key: SHA-256 of (file_key || oid_le32 || gen_le32).
-        def compute_object_key_v5(oid, gen)
-          Digest::SHA256.digest(@key + [oid].pack("V") + [gen].pack("V"))
+        # AESV3 uses the file key directly for every string and stream.
+        def compute_object_key_v5(_oid, _gen)
+          @key
         end
 
         def encrypt_data(data, oid, gen)
-          return data unless @key
-
-          obj_key = compute_object_key(oid, gen)
-
-          if @version >= 4
-            encrypt_aes_cbc(data, obj_key)
-          else
-            encrypt_rc4(data, obj_key)
-          end
+          encrypt_with(str_crypt_method, data, oid, gen)
         end
 
         # Direction-aware entry points (s7.6.3.2 Table 21): streams
@@ -228,7 +214,7 @@ module Eikogram
         def encrypt_with(method, data, oid, gen)
           return data if method == :identity || @key.nil?
 
-          obj_key = compute_object_key(oid, gen)
+          obj_key = compute_object_key(oid, gen, method)
           case method
           when :aes256, :aes then encrypt_aes_cbc(data, obj_key)
           else encrypt_rc4(data, obj_key)
@@ -238,7 +224,7 @@ module Eikogram
         def decrypt_with(method, data, oid, gen)
           return data if method == :identity || @key.nil?
 
-          obj_key = compute_object_key(oid, gen)
+          obj_key = compute_object_key(oid, gen, method)
           case method
           when :aes256, :aes then decrypt_aes_cbc(data, obj_key)
           else decrypt_rc4(data, obj_key)
@@ -246,15 +232,7 @@ module Eikogram
         end
 
         def decrypt_data(data, oid, gen)
-          return data unless @key
-
-          obj_key = compute_object_key(oid, gen)
-
-          if @version >= 4
-            decrypt_aes_cbc(data, obj_key)
-          else
-            decrypt_rc4(data, obj_key)
-          end
+          decrypt_with(str_crypt_method, data, oid, gen)
         end
 
         private
@@ -339,30 +317,9 @@ module Eikogram
         end
       end
 
-      # Minimal RC4 implementation
-      class RC4Impl
-        def initialize(key)
-          @s = (0..255).to_a
-          j = 0
-          key.bytes.each_with_index do |_b, i|
-            j = (j + @s[i] + key.getbyte(i % key.bytesize)) & 0xFF
-            @s[i], @s[j] = @s[j], @s[i]
-          end
-          @i = @j = 0
-        end
-
-        def process(data, _xor = nil)
-          result = data.dup.force_encoding(Encoding::BINARY)
-          result.bytes.each_with_index do |_b, idx|
-            @i = (@i + 1) & 0xFF
-            @j = (@j + @s[@i]) & 0xFF
-            @s[@i], @s[@j] = @s[@j], @s[@i]
-            k = @s[(@s[@i] + @s[@j]) & 0xFF]
-            result.setbyte(idx, result.getbyte(idx) ^ k)
-          end
-          result
-        end
-      end
+      # Keep the writer's existing constant while using the same full
+      # 256-step key schedule as password verification.
+      RC4Impl = RC4
     end
   end
 end

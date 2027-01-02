@@ -20,6 +20,21 @@ All notable changes to the eikogram-pdf gem will be documented in this file.
 
 ## [Unreleased]
 
+### Encryption compatibility
+
+* PDFs encrypted by eikogram-pdf 0.8.20 with RC4-40, AES-128 or AES-256
+  used non-standard encryption. The reader raises `Eikogram::Pdf::EncryptionError`
+  when it recognizes these files, even with the correct password. RC4-40
+  can otherwise return corrupted text without warning.
+* For RC4-40, restore the original plaintext PDF or a verified unencrypted
+  backup and re-encrypt it with the current version. Even the version that
+  wrote the file can produce a corrupted copy without reporting an error.
+* For AES-128 and AES-256, use the original gem version's Ruby API to open
+  the PDF with the original password. Load all objects with
+  `document.each_indirect_object.to_a` before calling `document.decrypt!`,
+  then write a separate copy. Reopen it and verify the title and page
+  contents before re-encrypting it with the current version.
+
 ### Added
 
 * The PDF conformance lens folded in from the retired `eikogram-pdf-conform`

@@ -22,8 +22,125 @@ RSpec.describe "encrypted round trip" do
                                 config: { "encryption.password" => password })
   end
 
+  it "reads and rewrites a direct /Encrypt dictionary in the trailer" do
+    doc = build_document(title: "confidential title")
+    dictionary = doc.encrypt!(user_password: "reader", bits: 128)
+    doc.trailer[:Encrypt] = dictionary.value
+
+    reopened = write_and_reopen(doc, password: "reader")
+    expect(reopened.trailer[:Encrypt]).to be_a(Hash)
+    expect(reopened.metadata[:Title]).to eq("confidential title")
+    expect(write_and_reopen(reopened, password: "reader").metadata[:Title]).to eq("confidential title")
+  end
+
+  it "declares AESV3 for both strings and streams in AES-256 files written by the Ruby API" do
+    doc = build_document(title: "confidential title")
+    doc.encrypt!(user_password: "reader", bits: 256)
+    reopened = write_and_reopen(doc, password: "reader")
+    dictionary = reopened.resolve(reopened.trailer[:Encrypt]).value
+
+    expect(dictionary).to include(StmF: :StdCF, StrF: :StdCF)
+    expect(dictionary.dig(:CF, :StdCF)).to include(CFM: :AESV3, Length: 32)
+  end
+
+  it "keeps the document encrypted if the password matches but /UE is missing" do
+    doc = build_document(title: "confidential title")
+    doc.encrypt!(user_password: "reader", bits: 256)
+    reopened = write_and_reopen(doc, password: "reader")
+    encrypt = reopened.trailer.fetch(:Encrypt)
+    reopened.resolve(encrypt).value.delete(:UE)
+
+    expect { reopened.decrypt! }.to raise_error(Eikogram::Pdf::EncryptionError)
+    expect(reopened.trailer[:Encrypt]).to eq(encrypt)
+    expect(reopened.config["encryption.password"]).to eq("reader")
+    expect { reopened.metadata[:Title] }.to raise_error(Eikogram::Pdf::EncryptionError)
+  end
+
   [256, 128, 40].each do |bits|
     describe "#{bits}-bit" do
+      context "with an indirect catalog language string" do
+        let(:source) do
+          doc = build_document(title: "confidential title")
+          doc.catalog.value[:Lang] = doc.add("en-GB").ref
+          doc.encrypt!(user_password: "original", bits: bits)
+          write_and_reopen(doc, password: "original")
+        end
+
+        it "caches the decrypted string under its original reference" do
+          ref = source.catalog.value.fetch(:Lang)
+          language = source.resolve(ref)
+
+          expect(language.value).to eq("en-GB".b)
+          expect(language.ref).to eq(ref)
+          expect(language.document).to equal(source)
+          expect(source.resolve(ref)).to equal(language)
+        end
+
+        it "writes the unread string as plaintext on decrypt!" do
+          source.decrypt!
+          copy = write_and_reopen(source, password: "")
+
+          expect(copy.encryption).not_to be_encrypted
+          expect(copy.resolve(copy.catalog.value.fetch(:Lang)).value).to eq("en-GB".b)
+        end
+
+        it "preserves the unread string when changing encryption" do
+          source.encrypt!(user_password: "replacement", bits: bits == 40 ? 256 : 40)
+          copy = write_and_reopen(source, password: "replacement")
+
+          expect(copy.encryption).to be_encrypted
+          expect(copy.resolve(copy.catalog.value.fetch(:Lang)).value).to eq("en-GB".b)
+        end
+      end
+
+      it "preserves unread strings and streams when changing the password and cipher" do
+        doc = build_document(title: "confidential title")
+        doc.encrypt!(user_password: "original", bits: bits)
+        reopened = write_and_reopen(doc, password: "original")
+
+        reopened.encrypt!(user_password: "replacement", bits: bits == 40 ? 256 : 40)
+        copy = write_and_reopen(reopened, password: "replacement")
+
+        expect(copy.encryption).to be_encrypted
+        expect(copy.metadata[:Title]).to eq("confidential title")
+        expect(copy.pages.map(&:decoded_content)).to match([include("Secret page 1"), include("Secret page 2")])
+      end
+
+      it "requires the source password before replacing encryption" do
+        doc = build_document(title: "confidential title")
+        doc.encrypt!(user_password: "original", bits: bits)
+        reopened = write_and_reopen(doc, password: "wrong")
+        trailer = reopened.trailer.dup
+
+        expect { reopened.encrypt!(user_password: "replacement", bits: bits) }
+          .to raise_error(Eikogram::Pdf::EncryptionError, /password/)
+        expect(reopened.trailer).to eq(trailer)
+        expect(reopened.config["encryption.password"]).to eq("wrong")
+      end
+
+      it "decrypts unread strings and streams before writing a plaintext copy" do
+        doc = build_document(title: "confidential title")
+        doc.encrypt!(user_password: "reader", bits: bits)
+        reopened = write_and_reopen(doc, password: "reader")
+
+        reopened.decrypt!
+        plaintext = write_and_reopen(reopened, password: "")
+
+        expect(plaintext.encryption).not_to be_encrypted
+        expect(plaintext.metadata[:Title]).to eq("confidential title")
+        expect(plaintext.pages.map(&:decoded_content)).to match([include("Secret page 1"), include("Secret page 2")])
+      end
+
+      it "keeps the encryption settings when decrypt! receives the wrong password" do
+        doc = build_document(title: "confidential title")
+        doc.encrypt!(user_password: "reader", bits: bits)
+        reopened = write_and_reopen(doc, password: "wrong")
+
+        expect { reopened.decrypt! }.to raise_error(Eikogram::Pdf::EncryptionError, /password/)
+        expect(reopened.encryption).to be_encrypted
+        expect(reopened.config["encryption.password"]).to eq("wrong")
+      end
+
       it "round-trips strings and content streams through decrypt" do
         doc = build_document(title: "confidential title")
         doc.encrypt!(user_password: "s3cret", owner_password: "s3cret", bits: bits)
