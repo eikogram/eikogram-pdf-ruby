@@ -289,7 +289,11 @@ codes interleaved with numeric spacing adjustments). Numeric `TJ` adjustments
 also shift subsequent runs along the font's writing direction, even when
 the array contains no glyphs. Horizontal scaling applies only to horizontal
 adjustments. Each unsupported operator carries its name and byte offset
-within the decoded page, form, pattern or glyph content.
+within the decoded page, form, pattern or glyph content. For a page with
+multiple content streams, the walk keeps drawing state across streams and
+inserts one newline wherever adjacent tokens would run together. Page
+offsets include those separators. Calling `page.decoded_content` without
+options still returns the original concatenated bytes.
 
 ## Walking Content with a Processor (gs, sh, Do)
 

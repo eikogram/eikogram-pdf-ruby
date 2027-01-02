@@ -82,6 +82,34 @@ RSpec.describe Pdfrb::Fidelity do
     expect(JSON.generate(described_class.for_page(second))).to eq(expected)
   end
 
+  it "keeps a clip and the real warning when re and W are in separate content streams" do
+    parts = ["0 0 1 1 re", "W n foo"]
+    page[:Contents] = parts.map { |part| stream(part) }
+    parsed = Eikogram::Pdf.parse(pdf_bytes).pages.first
+    expect(parsed.decoded_content).to eq(parts.join)
+    split = parsed.fidelity
+    page[:Contents] = stream(parts.join(" "))
+    expect(split).to eq(page.fidelity)
+    expect(split[:clipping_paths]).to contain_exactly(
+      { resource: [], rule: :nonzero, path: [["re", [0, 0, 1, 1], [1, 0, 0, 1, 0, 0]]] }
+    )
+    expect(split[:unsupported_operators]).to eq([{ resource: [], operator: "foo", offset: parts.join(" ").index("foo") }])
+  end
+
+  it "keeps adjacent Q and q operators distinct across page content streams" do
+    page[:Contents] = [stream("q 1 0 0 rg 0 0 5 5 re f Q"), stream("q 0 0 2 2 re W n Q")]
+    result = Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity
+    expect(result[:unsupported_operators]).to be_empty
+    expect(result[:clipping_paths].size).to eq(1)
+  end
+
+  it "carries operands across streams without duplicating existing whitespace" do
+    page[:Contents] = [stream("0 0"), stream(""), stream("1 1 re "), stream("W n foo")]
+    result = Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity
+    page[:Contents] = stream("0 0 1 1 re W n foo")
+    expect(result).to eq(page.fidelity)
+  end
+
   it "detects removal of an inherited ICC default used by rg" do
     spaces = document.add({ DefaultRGB: [:ICCBased, stream("profile", N: 3)], DefaultGray: [:CalGray, {}] })
     page.parent[:Resources] = { ColorSpace: spaces.ref }
@@ -192,6 +220,32 @@ RSpec.describe Pdfrb::Fidelity do
     page[:Contents] = stream("BT /F1 12 Tf 50 Tz 7 Tr 0 1 -1 0 10 20 Tm [600 () -100] TJ (B) Tj 0 0 Td (C) Tj ET")
     runs = page.fidelity[:clipping_paths].first[:runs]
     expect(runs.map { |run| run[:text_matrix].last(2) }).to eq([[10, 17], [10, 20]])
+  end
+
+  it "records equivalent text clips for a scaled Tm followed by Td and a single Tm" do
+    page[:Resources] = { Font: { F1: { Subtype: :Type1, BaseFont: :Helvetica } } }
+    page[:Contents] = stream("BT /F1 1 Tf 7 Tr 12 0 0 12 0 0 Tm 10 0 Td (A) Tj ET")
+    moved = page.fidelity
+    page[:Contents] = stream("BT /F1 1 Tf 7 Tr 12 0 0 12 120 0 Tm (A) Tj ET")
+    expect(moved).to eq(page.fidelity)
+    expect(moved[:clipping_paths].first[:runs].first[:text_matrix]).to eq([12, 0, 0, 12, 120, 0])
+  end
+
+  it "applies Td and T* along the rotated text line axes" do
+    page[:Resources] = { Font: { F1: { Subtype: :Type1, BaseFont: :Helvetica } } }
+    page[:Contents] = stream("BT /F1 1 Tf 7 Tr 3 TL 0 1 -1 0 10 20 Tm 5 0 Td (A) Tj T* (B) Tj ET")
+    runs = page.fidelity[:clipping_paths].first[:runs]
+    expect(runs.map { |run| run[:text_matrix].last(2) }).to eq([[10, 25], [13, 25]])
+  end
+
+  it "records equivalent Type 3 glyph clips for scaled Td and a single Tm" do
+    font = type3_font({ a: stream("10 0 d0 0 0 1 1 re W n") })
+    page[:Resources] = { Font: { T3: font.ref } }
+    page[:Contents] = stream("BT /T3 1 Tf 12 0 0 12 0 0 Tm 10 0 Td (a) Tj ET")
+    moved = page.fidelity
+    page[:Contents] = stream("BT /T3 1 Tf 12 0 0 12 120 0 Tm (a) Tj ET")
+    expect(moved).to eq(page.fidelity)
+    expect(moved[:clipping_paths].first[:path].first.last.last(2)).to eq([120, 0])
   end
 
   it "moves a vertical text clip along the text y axis without horizontal scaling" do

@@ -17,7 +17,7 @@ module Eikogram
       private_constant :DEVICE_SPACES, :DEFAULT_SPACES
 
       def self.for_page(page)
-        new(page).process(page.decoded_content).inventory
+        new(page).process(page.decoded_content(separate_streams: true)).inventory
       end
 
       def initialize(page)
@@ -47,8 +47,6 @@ module Eikogram
       end
 
       def update_text_state(**overrides)
-        # Line positioning discards any TJ displacement on the previous line.
-        overrides[:text_matrix] = overrides[:line_matrix] if overrides.key?(:line_matrix)
         super
         name = overrides[:font_name]
         return unless name

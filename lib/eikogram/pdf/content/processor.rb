@@ -127,9 +127,10 @@ module Eikogram
           ts = ts.with(leading: -ty.to_f) if set_leading && neg_leading
           ts = ts.with(leading: ty.to_f) if set_leading && !neg_leading
           translation = Eikogram::Pdf::Model::Matrix.translate(tx.to_f, ty.to_f)
-          new_line = translation * ts.line_matrix
-          new_text = translation * ts.text_matrix
-          update_text_state(line_matrix: new_line, text_matrix: new_text, leading: ts.leading)
+          # Td moves in text space from the line origin, discarding any
+          # advance made by the previous text-showing operators.
+          new_line = ts.line_matrix * translation
+          update_text_state(line_matrix: new_line, text_matrix: new_line, leading: ts.leading)
         end
 
         def set_text_matrix(m)
