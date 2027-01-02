@@ -254,7 +254,8 @@ their `base`. Forms report `bbox` and their transparency `group`.
 
 Call `page.fidelity` before and after a transformation to compare the
 channels used by the drawing. Each call walks the page, invoked forms,
-soft-mask groups and selected patterns. The returned frozen hash lists
+soft-mask groups, selected patterns and shown Type 3 glyph procedures.
+The returned frozen hash lists
 `:fonts`, `:color_spaces` and `:transparency_groups` once per distinct
 selection, sorted by resource path and description. A `:resource` path
 of `[:Stamp, :F1]` identifies font `/F1` inside form `/Stamp`. An empty
@@ -266,7 +267,14 @@ including the base of an Indexed space.
 Each pattern selected by `scn` or `SCN` appears in `:color_spaces` with
 its resource path and `:pattern_type`. The walk inspects one tiling cell
 per selection, so `[:P1, :F1]` identifies a font inside pattern `/P1`.
-Shading patterns report the shading's colour space just as `sh` does.
+A cell starts with the graphics state at entry to the parent stream
+and applies the pattern matrix. Shading patterns report the shading's
+colour space just as `sh` does.
+
+For Type 3 fonts, the walk uses the font encoding to look up each shown
+character in `/CharProcs`. A path of `[:T3, :a, :Sp]` identifies colour
+space `/Sp` used by glyph `/a` of font `/T3`. Glyph clips include the
+font and text transforms.
 
 `:clipping_paths` and `:unsupported_operators` preserve drawing order and
 repetitions. Each vector clip records its winding rule, path commands and
@@ -275,8 +283,8 @@ also contribute clips. Text shown in rendering modes 4–7 contributes a
 single `kind: :text` clip per text object at `ET`. Its `runs` describe the
 glyphs through the text state, matrices and `items` (hexadecimal character
 codes interleaved with numeric spacing adjustments). Each unsupported
-operator carries its name and byte offset within the decoded page, form
-or pattern content.
+operator carries its name and byte offset within the decoded page, form,
+pattern or glyph content.
 
 ## Walking Content with a Processor (gs, sh, Do)
 

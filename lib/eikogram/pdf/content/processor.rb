@@ -269,20 +269,21 @@ module Eikogram
           warn_xobject(name, :unreadable)
         end
 
-        def paint_form(name, form, fields)
+        def paint_form(name, form, fields, initial_state: @graphics_state)
           identity = form_identity(form)
           guard_form_recursion(identity)
           content = form_content(form)
           return warn_xobject(name, :unreadable) unless content
 
           charge_content_bytes(content.bytesize)
-          draw_form(identity, fields, content)
+          draw_form(identity, fields, content, initial_state)
         end
 
-        def draw_form(identity, fields, content)
+        def draw_form(identity, fields, content, initial_state)
           saved = [@graphics_state, @state_stack, @current_path, @pending_clip, @resources]
           @form_stack.push(identity)
           begin
+            @graphics_state = initial_state
             @state_stack = []
             @current_path = []
             @pending_clip = nil

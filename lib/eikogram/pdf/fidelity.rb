@@ -7,6 +7,11 @@ module Eikogram
     # Selections are sets, while clips and unsupported operators are events
     # in drawing order (byte offsets are local to the containing stream).
     class Fidelity < Content::Processor
+      autoload :Type3Glyphs, "eikogram/pdf/fidelity/type3_glyphs"
+      include Type3Glyphs
+
+      private_constant :Type3Glyphs
+
       DEVICE_SPACES = { gray: :DeviceGray, rgb: :DeviceRGB, cmyk: :DeviceCMYK }.freeze
       DEFAULT_SPACES = { DeviceGray: :DefaultGray, DeviceRGB: :DefaultRGB, DeviceCMYK: :DefaultCMYK }.freeze
       private_constant :DEVICE_SPACES, :DEFAULT_SPACES
@@ -19,6 +24,7 @@ module Eikogram
         super(config: page.document&.config || Configuration.new, document: page.document, resources: page.resources)
         @font_inventory = Task::FontInventory.new(document)
         @space_inventory = Task::ColorSpaceInventory.new(document)
+        @glyph_encodings = {}.compare_by_identity
         @scope = []
         @fonts = Set.new
         @spaces = Set.new
@@ -57,6 +63,9 @@ module Eikogram
 
       def show_text_array(items)
         state = graphics_state.text_state
+        font = graphics_state.font&.first || dictionary(resource(:Font, state.font_name))
+        return show_type3_glyphs(font, state, items) if font && plain(font[:Subtype]) == :Type3
+
         return unless @text_runs && state.rendering_mode.between?(4, 7)
         return unless items.any? { |item| item.is_a?(String) && !item.empty? }
 
@@ -123,14 +132,24 @@ module Eikogram
 
       private
 
+      # A tiling cell inherits the state at entry to its parent stream
+      # (including a containing form's matrix), before any local cm or Tr.
+      def walk(io_or_string)
+        previous = @stream_start
+        @stream_start = graphics_state
+        super
+      ensure
+        @stream_start = previous
+      end
+
       def sorted(entries)
         entries.sort_by { |entry| [entry.fetch(:resource, []).map(&:to_s), entry.values.map(&:to_s)] }
       end
 
-      def in_resource(name)
+      def in_resource(*names)
         previous = @scope
         previous_runs = @text_runs
-        @scope = [*previous, name]
+        @scope = [*previous, *names]
         @text_runs = nil
         yield
       ensure
@@ -172,7 +191,7 @@ module Eikogram
         in_resource(name) do
           @spaces << { resource: @scope, family: :Pattern, pattern_type: type }
           case type
-          when 1 then paint_form(name, pattern, fields)
+          when 1 then paint_form(name, pattern, fields, initial_state: @stream_start)
           when 2
             shading = typed_shading(resolve(fields[:Shading]))
             draw_shading(shading, graphics_state) if shading

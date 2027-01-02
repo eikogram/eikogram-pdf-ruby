@@ -31,6 +31,16 @@ RSpec.describe Pdfrb::Fidelity do
     Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity
   end
 
+  def type3_font(procedures, **overrides)
+    fields = {
+      Type: :Font, Subtype: :Type3, FontBBox: [0, 0, 10, 10], FontMatrix: [0.1, 0, 0, 0.1, 0, 0],
+      Encoding: document.add({ Differences: [97, :a, :unused] }).ref,
+      FirstChar: 97, LastChar: 98, Widths: [10, 10], CharProcs: document.add(procedures).ref,
+      Resources: document.add({ ColorSpace: { Sp: color_spaces[:Spot] } }).ref
+    }
+    document.add(fields.merge(overrides))
+  end
+
   def drawing
     font = document.add({ Type: :Font, Subtype: :Type1, BaseFont: :Helvetica })
     fonts = document.add({ F1: font.ref, Spare: { Subtype: :Type1, BaseFont: :Courier } })
@@ -228,6 +238,76 @@ RSpec.describe Pdfrb::Fidelity do
     expect(direct.first[:family]).to eq(:Separation)
     expect(before[:color_spaces]).to include(*direct, { resource: [:P1], family: :Pattern, pattern_type: 2 })
     expect(after[:color_spaces]).to include({ family: :DeviceRGB, components: 3 })
+  end
+
+  it "keeps cell clips in the initial page space regardless of when cm is applied" do
+    cell = stream("0 0 5 5 re W n", PatternType: 1, BBox: [0, 0, 10, 10])
+    page[:Resources] = { Pattern: { P1: cell } }
+    page[:Contents] = stream("/Pattern cs /P1 scn 2 0 0 2 7 7 cm 0 0 9 9 re f")
+    first = page.fidelity
+    page[:Contents] = stream("2 0 0 2 7 7 cm /Pattern cs /P1 scn 0 0 9 9 re f")
+    expect(page.fidelity).to eq(first)
+    expect(first[:clipping_paths].map { |clip| clip[:path].first.last }).to eq([[1, 0, 0, 1, 0, 0]] * 2)
+  end
+
+  it "isolates the cell's text rendering mode and restores the caller's mode" do
+    cell = stream("BT /F1 9 Tf (x) Tj ET", PatternType: 1, Resources: { Font: { F1: { BaseFont: :Courier } } })
+    page[:Resources] = { Pattern: { P1: cell }, Font: { F1: { BaseFont: :Helvetica } } }
+    page[:Contents] = stream("7 Tr /Pattern cs /P1 scn 0 0 9 9 re f BT /F1 12 Tf (y) Tj ET")
+    clips = page.fidelity[:clipping_paths]
+    expect(clips.map { |clip| clip[:resource] }).to eq([[]])
+    expect(clips.first[:kind]).to eq(:text)
+  end
+
+  it "uses the enclosing form's entry matrix for the pattern and restores the form's current matrix" do
+    cell = stream("0 0 1 1 re W n", PatternType: 1, Matrix: [1, 0, 0, 1, 3, 4])
+    form = stream(
+      "1 0 0 1 6 7 cm /Pattern cs /P1 scn 0 0 2 2 re W f",
+      Subtype: :Form, Matrix: [2, 0, 0, 2, 0, 0], Resources: { Pattern: { P1: cell } }
+    )
+    page[:Resources] = { XObject: { Stamp: form } }
+    page[:Contents] = stream("1 0 0 1 10 20 cm /Stamp Do")
+    matrices = page.fidelity[:clipping_paths].map { |clip| clip[:path].first.last }
+    expect(matrices).to eq([[2, 0, 0, 2, 16, 28], [2, 0, 0, 2, 22, 34]])
+  end
+
+  it "detects colour, clipping and unsupported operators lost from a shown Type 3 glyph" do
+    content = "10 0 d0 /Sp cs 1 scn 0 0 5 5 re W n 0 0 9 9 re f badop"
+    font = type3_font({ a: stream(content), unused: stream("10 0 d0 unusedOp") })
+    page[:Resources] = { Font: { T3: font.ref } }
+    page[:Contents] = stream("BT /T3 9 Tf (a) Tj ET")
+    before = Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity
+    document.resolve(font.value[:CharProcs])[:a] = stream("10 0 d0 0 g 0 0 9 9 re f")
+    after = Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity
+
+    expect(before).not_to eq(after)
+    expect(before[:color_spaces].first).to include(resource: %i[T3 a Sp], family: :Separation)
+    expect(before[:clipping_paths]).to eq(
+      [{ resource: %i[T3 a], rule: :nonzero, path: [["re", [0, 0, 5, 5], [0.9, 0, 0, 0.9, 0, 0]]] }]
+    )
+    expect(before[:unsupported_operators]).to eq(
+      [{ resource: %i[T3 a], operator: "badop", offset: content.index("badop") }]
+    )
+    expect(after[:unsupported_operators]).to be_empty
+    expect(after[:clipping_paths]).to be_empty
+  end
+
+  it "uses Type 3 encoding differences and advances across TJ strings and Tj" do
+    glyph = stream("10 0 d0 0 0 1 1 re W n")
+    font = type3_font({ a: glyph, logo: glyph }, Encoding: { BaseEncoding: :WinAnsiEncoding, Differences: [98, :logo] })
+    page[:Resources] = { Font: { T3: font.ref } }
+    page[:Contents] = stream("BT /T3 10 Tf 1 2 Td [(a) 100 (b)] TJ (a) Tj ET")
+    clips = page.fidelity[:clipping_paths]
+    expect(clips.map { |clip| clip[:resource] }).to eq([%i[T3 a], %i[T3 logo], %i[T3 a]])
+    expect(clips.map { |clip| clip[:path].first.last.last(2) }).to eq([[1, 2], [10, 2], [20, 2]])
+  end
+
+  it "applies the recursion guard to Type 3 glyph procedures" do
+    font = type3_font({ a: stream("10 0 d0 BT /T3 9 Tf (a) Tj ET") })
+    font[:Resources] = { Font: { T3: font.ref } }
+    page[:Resources] = { Font: { T3: font.ref } }
+    page[:Contents] = stream("BT /T3 9 Tf (a) Tj ET")
+    expect { page.fidelity }.to raise_error(Eikogram::Pdf::FormRecursionError, /invokes itself/)
   end
 
   it "follows the final name in uncoloured stroke patterns and guards cyclic cells" do
