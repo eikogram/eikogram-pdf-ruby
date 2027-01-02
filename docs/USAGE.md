@@ -270,8 +270,9 @@ Each pattern selected by `scn` or `SCN` appears in `:color_spaces` with
 its resource path and `:pattern_type`. The walk inspects one tiling cell
 per selection, so `[:P1, :F1]` identifies a font inside pattern `/P1`.
 A cell starts with the graphics state at entry to the parent stream
-and applies the pattern matrix. Shading patterns report the shading's
-colour space just as `sh` does.
+and applies the pattern matrix. An uncoloured cell uses the caller's
+supplied colour for both fill and stroke. Shading patterns report the
+shading's colour space just as `sh` does.
 
 For Type 3 fonts, the walk uses the font encoding to look up each shown
 character in `/CharProcs`. A path of `[:T3, :a, :Sp]` identifies colour
@@ -285,8 +286,9 @@ also contribute clips. Text shown in rendering modes 4–7 contributes a
 single `kind: :text` clip per text object at `ET`. Its `runs` describe the
 glyphs through the text state, matrices and `items` (hexadecimal character
 codes interleaved with numeric spacing adjustments). Numeric `TJ` adjustments
-also shift subsequent runs on the same line, even when the array contains
-no glyphs. Each unsupported operator carries its name and byte offset
+also shift subsequent runs along the font's writing direction, even when
+the array contains no glyphs. Horizontal scaling applies only to horizontal
+adjustments. Each unsupported operator carries its name and byte offset
 within the decoded page, form, pattern or glyph content.
 
 ## Walking Content with a Processor (gs, sh, Do)

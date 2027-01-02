@@ -77,8 +77,13 @@ module Eikogram
         # The current run starts at the old matrix and keeps its own offsets.
         adjustment = items.sum { |item| item.is_a?(Numeric) ? item : 0 }
         unless adjustment.zero?
-          distance = -adjustment * state.font_size / 1000.0 * state.horizontal_scaling / 100.0
-          update_text_state(text_matrix: state.text_matrix * Model::Matrix.translate(distance, 0))
+          distance = -adjustment * state.font_size / 1000.0
+          shift = if vertical_writing?(font)
+                    Model::Matrix.translate(0, distance)
+                  else
+                    Model::Matrix.translate(distance * state.horizontal_scaling / 100.0, 0)
+                  end
+          update_text_state(text_matrix: state.text_matrix * shift)
         end
         return unless items.any? { |item| item.is_a?(String) && !item.empty? }
 
@@ -192,6 +197,15 @@ module Eikogram
         @fonts << entry.to_h.except(:page_indices).compact.merge(resource: path)
       end
 
+      def vertical_writing?(font)
+        return false unless font && plain(font[:Subtype]) == :Type0
+
+        encoding = plain(font[:Encoding])
+        return encoding == :V || encoding.to_s.end_with?("-V") if encoding.is_a?(Symbol)
+
+        encoding.is_a?(Hash) && plain(encoding[:WMode]) == 1
+      end
+
       # A nil colour slot still uses the initial DeviceGray space. Only
       # count it when the corresponding side actually paints.
       def record_initial_color(fill:, stroke:)
@@ -206,7 +220,7 @@ module Eikogram
         when :color_space then record_space(value)
         when :components, :components_n
           if kind == :components_n && value.last.is_a?(Symbol)
-            record_pattern(value.last)
+            record_pattern(value)
           elsif previous.nil?
             record_space(:DeviceGray)
           end
@@ -217,7 +231,8 @@ module Eikogram
       # In scn/SCN the pattern name follows any base colour components.
       # Walk one cell per selection, using the form walk's resource scope,
       # graphics state, recursion guard and aggregate decoded byte limit.
-      def record_pattern(name)
+      def record_pattern(operands)
+        name = operands.last
         pattern = resolve(resource(:Pattern, name))
         fields = dictionary(pattern)
         return unless fields
@@ -228,12 +243,21 @@ module Eikogram
         in_resource(name) do
           @spaces << { resource: @scope, family: :Pattern, pattern_type: type }
           case type
-          when 1 then paint_form(name, pattern, fields, initial_state: @stream_start)
+          when 1 then paint_form(name, pattern, fields, initial_state: cell_state(fields, operands))
           when 2
             shading = typed_shading(resolve(fields[:Shading]))
             draw_shading(shading, graphics_state) if shading
           end
         end
+      end
+
+      # An uncoloured cell is a stencil. Both fill and stroke use the
+      # components supplied before the pattern name in scn or SCN.
+      def cell_state(fields, operands)
+        return @stream_start unless plain(fields[:PaintType]) == 2
+
+        color = [:components, operands[0...-1].freeze].freeze
+        @stream_start.with(fill_color: color, stroke_color: color)
       end
 
       def record_space(value)

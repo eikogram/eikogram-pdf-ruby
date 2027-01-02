@@ -194,6 +194,25 @@ RSpec.describe Pdfrb::Fidelity do
     expect(runs.map { |run| run[:text_matrix].last(2) }).to eq([[10, 17], [10, 20]])
   end
 
+  it "moves a vertical text clip along the text y axis without horizontal scaling" do
+    page[:Resources] = { Font: { F1: { Subtype: :Type0, Encoding: :"Identity-V" } } }
+    page[:Contents] = stream("BT /F1 12 Tf 50 Tz 7 Tr [500] TJ <0041> Tj ET")
+    runs = Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity[:clipping_paths].first[:runs]
+    expect(runs).to contain_exactly(include(items: ["0041"], text_matrix: [1, 0, 0, 1, 0, -6]))
+  end
+
+  it "uses an embedded CMap's WMode for TJ adjustments in rotated text" do
+    cmap = stream("/WMode 1 def", Type: :CMap, WMode: 1)
+    page[:Resources] = { Font: { Vertical: { Subtype: :Type0, Encoding: cmap },
+                                 Horizontal: { Subtype: :Type0, Encoding: :"Identity-H" } } }
+    page[:Contents] = stream(<<~PDF)
+      BT 7 Tr 50 Tz /Vertical 10 Tf 0 1 -1 0 10 20 Tm [-200] TJ <0041> Tj
+      /Horizontal 10 Tf 0 1 -1 0 10 20 Tm [-200] TJ <0041> Tj ET
+    PDF
+    runs = Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity[:clipping_paths].first[:runs]
+    expect(runs.map { |run| run[:text_matrix].last(2) }).to eq([[8, 20], [10, 21]])
+  end
+
   it "scopes form resources and captures the form group, bounding box and explicit clip" do
     form = stream(
       "custom BT /F1 10 Tf (inner) Tj ET 1 2 m 3 4 l W S",
@@ -303,6 +322,38 @@ RSpec.describe Pdfrb::Fidelity do
     page[:Contents] = stream("2 0 0 2 7 7 cm /Pattern cs /P1 scn 0 0 9 9 re f")
     expect(page.fidelity).to eq(first)
     expect(first[:clipping_paths].map { |clip| clip[:path].first.last }).to eq([[1, 0, 0, 1, 0, 0]] * 2)
+  end
+
+  it "distinguishes genuine DeviceGray paint from an uncoloured cell using the caller's RGB" do
+    cell = stream(
+      "0 0 5 5 re B",
+      Type: :Pattern, PatternType: 1, PaintType: 2, TilingType: 1,
+      BBox: [0, 0, 10, 10], XStep: 10, YStep: 10, Resources: {}
+    )
+    page[:Resources] = { Pattern: { P1: cell }, ColorSpace: { Tint: [:Pattern, :DeviceRGB] } }
+    drawing = "/Tint cs 1 0 0 /P1 scn 0 0 50 50 re f"
+    page[:Contents] = stream(drawing)
+    pattern_only = Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity[:color_spaces]
+    page[:Contents] = stream("#{drawing} 0 g 0 0 1 1 re f")
+    with_gray = Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity[:color_spaces]
+
+    expect(with_gray - pattern_only).to eq([{ family: :DeviceGray, components: 1 }])
+    expect(pattern_only).to contain_exactly(
+      { resource: [:Tint], family: :Pattern, base: :DeviceRGB, components: 3 },
+      { resource: [:P1], family: :Pattern, pattern_type: 1 }
+    )
+  end
+
+  it "keeps the supplied stroke pattern colour inside the cell and restores the page's initial fill" do
+    cell = stream(
+      "0 0 5 5 re f",
+      Type: :Pattern, PatternType: 1, PaintType: 2, TilingType: 1,
+      BBox: [0, 0, 10, 10], XStep: 10, YStep: 10, Resources: { ColorSpace: { DefaultGray: [:CalGray, {}] } }
+    )
+    page[:Resources] = { Pattern: { P1: cell }, ColorSpace: { Tint: [:Pattern, :DeviceRGB] } }
+    page[:Contents] = stream("/Tint CS 1 0 0 /P1 SCN 0 0 50 50 re S 0 0 1 1 re f")
+    families = page.fidelity[:color_spaces].map { |space| space[:family] }
+    expect(families).to contain_exactly(:Pattern, :Pattern, :DeviceGray)
   end
 
   it "isolates the cell's text rendering mode and restores the caller's mode" do
