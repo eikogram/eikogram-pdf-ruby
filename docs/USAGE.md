@@ -258,13 +258,19 @@ invokes, including soft-mask groups. The returned frozen hash lists
 `:fonts`, `:color_spaces` and `:transparency_groups` once per distinct
 selection, sorted by resource path and description. A `:resource` path
 of `[:Stamp, :F1]` identifies font `/F1` inside form `/Stamp`. An empty
-path refers to the page itself.
+path refers to the page itself. Device colour selections use the active
+resource dictionary's `/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK`
+substitution when present.
 
 `:clipping_paths` and `:unsupported_operators` preserve drawing order and
-repetitions. Each clip records its winding rule and path commands, including
+repetitions. Each vector clip records its winding rule, path commands and
 the transformation matrix in effect at each command. Form bounding boxes
-also contribute clips. Each unsupported operator carries its name and byte
-offset within the decoded page or form content.
+also contribute clips. Text shown in rendering modes 4–7 contributes a
+single `kind: :text` clip per text object at `ET`. Its `runs` describe the
+glyphs through the text state, matrices and `items` (hexadecimal character
+codes interleaved with numeric spacing adjustments). Each unsupported
+operator carries its name and byte offset within the decoded page or
+form content.
 
 ## Walking Content with a Processor (gs, sh, Do)
 

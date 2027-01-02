@@ -194,6 +194,8 @@ module Eikogram
         def end_compatibility; end
         def glyph_width(_wx, _wy, _bounding_box = nil); end
 
+        def begin_text; end
+        def end_text; end
         def show_text(_str); end
         def show_text_array(_array); end
         def paint_path(fill:, stroke:, close:, rule:); end

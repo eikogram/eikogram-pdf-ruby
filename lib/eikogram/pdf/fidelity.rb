@@ -8,7 +8,8 @@ module Eikogram
     # in drawing order (byte offsets are local to the containing stream).
     class Fidelity < Content::Processor
       DEVICE_SPACES = { gray: :DeviceGray, rgb: :DeviceRGB, cmyk: :DeviceCMYK }.freeze
-      private_constant :DEVICE_SPACES
+      DEFAULT_SPACES = { DeviceGray: :DefaultGray, DeviceRGB: :DefaultRGB, DeviceCMYK: :DefaultCMYK }.freeze
+      private_constant :DEVICE_SPACES, :DEFAULT_SPACES
 
       def self.for_page(page)
         new(page).process(page.decoded_content).inventory
@@ -43,6 +44,35 @@ module Eikogram
         super
         name = overrides[:font_name]
         record_font([*@scope, name], resource(:Font, name)) if name
+      end
+
+      # All clipping glyphs in one text object form a single intersection at ET.
+      def begin_text
+        @text_runs = []
+      end
+
+      def show_text(string)
+        show_text_array([string])
+      end
+
+      def show_text_array(items)
+        state = graphics_state.text_state
+        return unless @text_runs && state.rendering_mode.between?(4, 7)
+        return unless items.any? { |item| item.is_a?(String) && !item.empty? }
+
+        # Character codes are arbitrary bytes. Keep TJ adjustments between
+        # the hex strings so a change in glyph placement remains visible.
+        codes = items.map { |item| item.is_a?(String) ? item.unpack1("H*") : item }
+        @text_runs << state.to_h.except(:line_matrix, :leading).merge(
+          text_matrix: state.text_matrix.to_a, ctm: graphics_state.ctm.to_a, items: codes
+        )
+      end
+
+      def end_text
+        if @text_runs && !@text_runs.empty?
+          @clips << { resource: @scope, rule: :nonzero, kind: :text, runs: @text_runs }
+        end
+        @text_runs = nil
       end
 
       def update_graphics_state(**overrides)
@@ -99,10 +129,13 @@ module Eikogram
 
       def in_resource(name)
         previous = @scope
+        previous_runs = @text_runs
         @scope = [*previous, name]
+        @text_runs = nil
         yield
       ensure
         @scope = previous
+        @text_runs = previous_runs
       end
 
       def resource(category, name)
@@ -125,10 +158,13 @@ module Eikogram
         space = plain(value)
         return unless space.is_a?(Symbol) || space.is_a?(Array)
 
-        definition = resource(:ColorSpace, space) if space.is_a?(Symbol)
-        entry = @space_inventory.describe(definition && space, definition || space)
+        if space.is_a?(Symbol)
+          name = DEFAULT_SPACES.fetch(space, space)
+          definition = resource(:ColorSpace, name)
+        end
+        entry = @space_inventory.describe(definition && name, definition || space)
         fields = entry.to_h.except(:name, :page_indices).compact
-        fields[:resource] = [*@scope, space] if definition
+        fields[:resource] = [*@scope, name] if definition
         @spaces << fields
         entry.family
       end

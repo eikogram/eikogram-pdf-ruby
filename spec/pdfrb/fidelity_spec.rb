@@ -66,6 +66,63 @@ RSpec.describe Pdfrb::Fidelity do
     expect(JSON.generate(described_class.for_page(second))).to eq(expected)
   end
 
+  it "detects removal of an inherited ICC default used by rg" do
+    spaces = document.add({ DefaultRGB: [:ICCBased, stream("profile", N: 3)], DefaultGray: [:CalGray, {}] })
+    page.parent[:Resources] = { ColorSpace: spaces.ref }
+    page[:Contents] = stream("1 0 0 rg 0 0 5 5 re f")
+    before = Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity
+    spaces.value.delete(:DefaultRGB)
+    after = Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity
+
+    expect(before[:color_spaces]).to eq([{ resource: [:DefaultRGB], family: :ICCBased, components: 3, icc_n: 3 }])
+    expect(after[:color_spaces]).to eq([{ family: :DeviceRGB, components: 3 }])
+  end
+
+  it "resolves default spaces in the active form and restores the page's selections" do
+    defaults = { DefaultGray: [:CalGray, {}], DefaultCMYK: [:ICCBased, stream("profile", N: 4)] }
+    form = stream("0 G /DeviceCMYK cs 0 0 0 1 k", Subtype: :Form, Resources: { ColorSpace: defaults })
+    page[:Resources] = { XObject: { Stamp: form } }
+    page[:Contents] = stream("/Stamp Do /DeviceGray CS")
+    spaces = [
+      { family: :DeviceGray, components: 1 },
+      { resource: %i[Stamp DefaultCMYK], family: :ICCBased, components: 4, icc_n: 4 },
+      { resource: %i[Stamp DefaultGray], family: :CalGray, components: 1 },
+    ]
+    expect(page.fidelity[:color_spaces]).to eq(spaces)
+  end
+
+  it "detects loss of text clipping in all four clipping modes and showing operators" do
+    page[:Resources] = { Font: { F1: { Subtype: :Type1, BaseFont: :Helvetica } } }
+    shows = ["(A) Tj", "[(B) -20 <ff>] TJ", "(C) '", '1 2 (D) "']
+    content = shows.each_with_index.map { |show, i| "BT /F1 12 Tf #{i + 4} Tr #{show} ET" }.join(" ")
+    page[:Contents] = stream(content)
+    before = Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity
+    page[:Contents] = stream(content.gsub(/([4-7]) Tr/) { "#{Regexp.last_match(1).to_i - 4} Tr" })
+    after = Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity
+
+    clips = before[:clipping_paths]
+    expect(clips.map { |clip| clip[:kind] }).to eq(%i[text text text text])
+    runs = clips.flat_map { |clip| clip[:runs] }
+    expect(runs.map { |run| run[:rendering_mode] }).to eq([4, 5, 6, 7])
+    expect(runs.map { |run| run[:items] }).to eq([["41"], ["42", -20, "ff"], ["43"], ["44"]])
+    expect(after).to eq(before.merge(clipping_paths: []))
+  end
+
+  it "combines glyph runs at ET and ignores empty text and modes restored by Q" do
+    form = stream(<<~PDF, Subtype: :Form, Matrix: [2, 0, 0, 2, 0, 0])
+      q BT /F1 9 Tf 7 Tr 1 2 Td (A) Tj 3 4 Td (B) Tj ET Q
+      BT (ordinary) Tj ET BT 7 Tr () Tj [10 ()] TJ ET
+    PDF
+    page[:Resources] = { Font: { F1: { BaseFont: :Helvetica } }, XObject: { Stamp: form } }
+    page[:Contents] = stream("/Stamp Do")
+    clips = page.fidelity[:clipping_paths]
+    expect(clips.size).to eq(1)
+    expect(clips.first).to include(resource: [:Stamp], rule: :nonzero, kind: :text)
+    runs = clips.first.fetch(:runs)
+    expect(runs.map { |run| run[:text_matrix] }).to eq([[1, 0, 0, 1, 1, 2], [1, 0, 0, 1, 4, 6]])
+    expect(runs.first).to include(font_name: :F1, font_size: 9, ctm: [2, 0, 0, 2, 0, 0])
+  end
+
   it "scopes form resources and captures the form group, bounding box and explicit clip" do
     form = stream(
       "custom BT /F1 10 Tf (inner) Tj ET 1 2 m 3 4 l W S",
