@@ -35,6 +35,22 @@ RSpec.describe "PDFs encrypted by the 0.8.20 writer" do
       .to raise_error(Eikogram::Pdf::EncryptionError, /missing \/Encrypt/)
   end
 
+  %i[missing changed].each do |state|
+    it "preserves the source on disk when unread objects have a #{state} /Encrypt" do
+      Dir.mktmpdir do |dir|
+        path = File.join(dir, "legacy.pdf")
+        original = Base64.decode64(read_fixture("pdfs", "encryption", "legacy-40.pdf.b64"))
+        File.binwrite(path, original)
+        document = Eikogram::Pdf.open(path, config: { "encryption.password" => "reader" })
+        document.trailer.delete(:Encrypt)
+        document.encrypt!(user_password: "replacement", bits: 40) if state == :changed
+
+        expect { document.write(path) }.to raise_error(Eikogram::Pdf::EncryptionError, /#{state} \/Encrypt/)
+        expect(File.binread(path)).to eq(original)
+      end
+    end
+  end
+
   it "never reads source ciphertext using a replacement /Encrypt after direct removal" do
     document = open_legacy("legacy-40")
     document.trailer.delete(:Encrypt)

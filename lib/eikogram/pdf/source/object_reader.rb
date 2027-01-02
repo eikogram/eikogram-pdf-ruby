@@ -40,6 +40,23 @@ module Eikogram
           obj
         end
 
+        # Before opening an output file, check for unread source objects
+        # that still need the original /Encrypt. Both decrypt! and encrypt!
+        # cache those objects before changing the trailer.
+        def check_source_encryption!(oid = nil)
+          return unless @source_encrypt
+
+          encrypt = document.trailer[:Encrypt]
+          return if encrypt == @source_encrypt
+
+          oid ||= xref.entries.find { |id, entry| entry.in_use? && !@cache.key?(id) }&.first
+          return unless oid
+
+          problem = encrypt ? "changed" : "missing"
+          raise Eikogram::Pdf::EncryptionError,
+                "encrypted source has #{problem} /Encrypt while loading object #{oid}"
+        end
+
         # The single funnel for read-side decryption (s7.6.1): strings
         # in the object's dictionaries and the stream payload decrypt
         # with the per-object key as the object enters the Model.
@@ -49,12 +66,7 @@ module Eikogram
         def decrypt_loaded(obj, gen)
           return obj if obj.nil? || !@source_encrypt
 
-          encrypt = document.trailer[:Encrypt]
-          unless encrypt == @source_encrypt
-            problem = encrypt ? "changed" : "missing"
-            raise Eikogram::Pdf::EncryptionError,
-                  "encrypted source has #{problem} /Encrypt while loading object #{obj.oid}"
-          end
+          check_source_encryption!(obj.oid)
 
           # The exemption check must precede handler construction:
           # building the handler resolves the /Encrypt dict through

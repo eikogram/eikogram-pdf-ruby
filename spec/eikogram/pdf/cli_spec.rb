@@ -36,9 +36,49 @@ RSpec.describe "eikogram-pdf CLI" do
     expect(out).to match(/\Aeikogram-pdf \d+\.\d+\.\d+/)
   end
 
+  describe "decrypt" do
+    let(:input) { File.join(tmpdir, "protected.pdf") }
+    let(:output) { File.join(tmpdir, "plain.pdf") }
+
+    before { make_pdf(path: input, password: "reader") }
+
+    it "writes a readable plaintext title and page with the supplied password" do
+      _, status = run_cli("decrypt", input, output, "--password", "reader")
+
+      expect(status).to be_success
+      Eikogram::Pdf.open(output) do |document|
+        expect(document.encryption).not_to be_encrypted
+        expect(document.metadata[:Title]).to eq("Test PDF")
+        expect(document.pages.first.decoded_content).to include("Hello, CLI!")
+      end
+    end
+
+    it "rejects a wrong password without creating the output file" do
+      _, err, status = Open3.capture3(
+        "bundle", "exec", "ruby", eikogram_pdf_exe, "decrypt", input, output, "--password", "wrong"
+      )
+
+      expect(status).not_to be_success
+      expect(err).to include("password does not verify")
+      expect(File.exist?(output)).to be(false)
+    end
+  end
+
   describe "re-encryption" do
     let(:input) { File.join(tmpdir, "protected.pdf") }
     let(:output) { File.join(tmpdir, "replacement.pdf") }
+
+    it "declares AESV3 for both strings and streams in AES-256 output" do
+      make_pdf(path: input)
+      _, status = run_cli("encrypt", input, output, "--password", "reader", "--bits", "256")
+      expect(status).to be_success
+
+      Eikogram::Pdf.open(output, config: { "encryption.password" => "reader" }) do |document|
+        dict = document.resolve(document.trailer[:Encrypt]).value
+        expect(dict).to include(StmF: :StdCF, StrF: :StdCF)
+        expect(dict.dig(:CF, :StdCF)).to include(CFM: :AESV3, Length: 32)
+      end
+    end
 
     def expect_reencrypted(password, bits)
       Eikogram::Pdf.open(output, config: { "encryption.password" => password }) do |document|

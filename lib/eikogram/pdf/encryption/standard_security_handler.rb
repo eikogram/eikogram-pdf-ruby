@@ -57,13 +57,16 @@ module Eikogram
           o_intermediate = V5Writer.hash_v5(owner_password.to_s, o_key_salt, u_entry)
           oe = V5Writer.encrypt_file_key(file_key, o_intermediate)
 
-          perms_plain = "#{[permissions & 0xFFFFFFFF, 0xFFFFFFFF].pack('VV')}T#{SecureRandom.random_bytes(7)}"
+          perms_plain = "#{[permissions & 0xFFFFFFFF, 0xFFFFFFFF].pack('VV')}Tadb#{SecureRandom.random_bytes(4)}"
 
           encrypt_dict = {
             Filter: :Standard,
             V: 5,
             R: 6,
             Length: key_length * 8,
+            CF: { StdCF: { CFM: :AESV3, Length: 32 } },
+            StmF: :StdCF,
+            StrF: :StdCF,
             P: permissions,
             U: u_entry,
             O: o_entry,
@@ -89,7 +92,7 @@ module Eikogram
           _hash, validation_salt, _key_salt = V5Writer.extract_v5_salts(u_entry)
           return false unless validation_salt
 
-          candidate = V5Writer.hash_v5(password.to_s, validation_salt)
+          candidate = V5Writer.hash_v5(password.to_s, validation_salt, revision: @revision)
           stored_hash = u_entry.byteslice(0, 32)
           return false unless candidate[0, 32] == stored_hash
 
@@ -131,7 +134,7 @@ module Eikogram
           ue = @encrypt[:UE]
           return unless ue && ue.bytesize == 32
 
-          V5Writer.derive_file_key_v5(password: password.to_s, u_entry: @encrypt[:U], ue: ue)
+          V5Writer.derive_file_key_v5(password: password.to_s, u_entry: @encrypt[:U], ue: ue, revision: @revision)
         end
 
         # ISO 32000, Algorithm 1: append the low three object bytes

@@ -160,18 +160,16 @@ module Eikogram
       def decrypt(input, output)
         doc = open_doc(input)
 
-        # Strip /Encrypt from trailer and clear handler config so the
-        # Writer doesn't re-encrypt on output.
-        trailer = doc.trailer
-        if trailer && trailer[:Encrypt]
-          trailer.value.delete(:Encrypt)
-          doc.config.delete("encryption.handler")
-          doc.config.delete("encryption.password")
+        if doc.encryption.encrypted?
+          doc.config["encryption.password"] = options[:password]
+          doc.decrypt!
           puts "Stripped encryption"
         end
 
         doc.write(output)
         puts "Decrypted → #{output}"
+      rescue Eikogram::Pdf::EncryptionError => e
+        abort "Error: #{e.message}"
       end
 
       desc "images-add INPUT IMAGE OUTPUT", "Add an image to a new page"

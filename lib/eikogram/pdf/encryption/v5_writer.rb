@@ -6,7 +6,7 @@ require "securerandom"
 module Eikogram
   module Pdf
     module Encryption
-      # AES-256 revision 6 password hashing and file key wrapping.
+      # AES-256 revision 5 and 6 password hashing and file key wrapping.
       module V5Writer
         U_VALIDATION_SALT_LEN = 8
         U_KEY_SALT_LEN = 8
@@ -40,11 +40,14 @@ module Eikogram
           hash + validation_salt + key_salt
         end
 
-        # ISO 32000-2, Algorithm 2.B. Only owner hashes include /U.
-        def hash_v5(password, salt, u_entry = "".b)
-          digests = %w[SHA256 SHA384 SHA512]
+        # R5 uses a single SHA-256 digest. R6 continues with Algorithm 2.B.
+        # Only owner hashes include /U.
+        def hash_v5(password, salt, u_entry = "".b, revision: 6)
           password = password.b.byteslice(0, 127)
           key = OpenSSL::Digest::SHA256.digest(password + salt.b + u_entry)
+          return key if revision == 5
+
+          digests = %w[SHA256 SHA384 SHA512]
           round = 0
           loop do
             round += 1
@@ -62,11 +65,11 @@ module Eikogram
         # Derive the 32-byte file encryption key for V5 from the user
         # password, /U entry's key salt, and the /UE field (encrypted
         # key). Returns the decrypted key bytes.
-        def derive_file_key_v5(password:, u_entry:, ue:, _owner: false)
+        def derive_file_key_v5(password:, u_entry:, ue:, revision: 6, _owner: false)
           _hash, _vsalt, key_salt = extract_v5_salts(u_entry)
           return unless key_salt
 
-          intermediate = hash_v5(password, key_salt)
+          intermediate = hash_v5(password, key_salt, revision: revision)
           aes_cbc(ue, intermediate, "\0" * 16, :decrypt)
         end
 

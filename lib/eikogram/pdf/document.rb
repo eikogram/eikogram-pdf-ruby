@@ -233,6 +233,7 @@ module Eikogram
       def write(path = nil, io: nil)
         raise ArgumentError, "write needs a path or io:" unless io || path
 
+        @object_reader&.check_source_encryption!
         fonts.subset_fonts! if config["writer.subset_fonts"] != false
         # Building the serializer checks encryption compatibility and the
         # password before opening a potentially in-place destination.
