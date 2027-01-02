@@ -261,8 +261,10 @@ selection, sorted by resource path and description. A `:resource` path
 of `[:Stamp, :F1]` identifies font `/F1` inside form `/Stamp`. An empty
 path refers to the page itself. Device colour selections use the active
 resource dictionary's `/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK`
-substitution when present. Inline images expand colour abbreviations,
-including the base of an Indexed space.
+substitution when present. Painting with the initial fill or stroke
+records `DeviceGray` or its `/DefaultGray` substitution. Blank pages and
+clipping alone do not select a colour. Inline images expand colour
+abbreviations, including the base of an Indexed space.
 
 Each pattern selected by `scn` or `SCN` appears in `:color_spaces` with
 its resource path and `:pattern_type`. The walk inspects one tiling cell
@@ -282,9 +284,10 @@ the transformation matrix in effect at each command. Form and cell bounding boxe
 also contribute clips. Text shown in rendering modes 4–7 contributes a
 single `kind: :text` clip per text object at `ET`. Its `runs` describe the
 glyphs through the text state, matrices and `items` (hexadecimal character
-codes interleaved with numeric spacing adjustments). Each unsupported
-operator carries its name and byte offset within the decoded page, form,
-pattern or glyph content.
+codes interleaved with numeric spacing adjustments). Numeric `TJ` adjustments
+also shift subsequent runs on the same line, even when the array contains
+no glyphs. Each unsupported operator carries its name and byte offset
+within the decoded page, form, pattern or glyph content.
 
 ## Walking Content with a Processor (gs, sh, Do)
 

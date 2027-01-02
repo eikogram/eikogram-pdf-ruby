@@ -94,6 +94,44 @@ RSpec.describe Pdfrb::Fidelity do
     expect(after[:color_spaces]).to eq([{ family: :DeviceRGB, components: 3 }])
   end
 
+  it "detects loss of DefaultGray when a path uses the initial fill colour" do
+    page[:Resources] = { ColorSpace: { DefaultGray: [:ICCBased, stream("profile", N: 1)] } }
+    page[:Contents] = stream("0 0 20 20 re f")
+    before = Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity
+    page[:Resources] = {}
+    after = Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity
+
+    expect(before[:color_spaces]).to eq([{ resource: [:DefaultGray], family: :ICCBased, components: 1, icc_n: 1 }])
+    expect(after[:color_spaces]).to eq([{ family: :DeviceGray, components: 1 }])
+  end
+
+  it "tracks initial stroke and fill independently across graphics state restoration" do
+    page[:Contents] = stream("1 0 0 rg q 0 1 0 RG 0 0 1 1 re B Q 0 0 2 2 re B")
+    expect(page.fidelity[:color_spaces]).to eq([{ family: :DeviceGray, components: 1 }, { family: :DeviceRGB, components: 3 }])
+  end
+
+  it "uses the initial grey space for components set before any colour space selection" do
+    page[:Contents] = stream("0.5 sc 0 0 1 1 re f")
+    expect(page.fidelity[:color_spaces]).to eq([{ family: :DeviceGray, components: 1 }])
+  end
+
+  it "counts initial colours for painted text but not invisible text or clipping alone" do
+    page[:Resources] = { Font: { F1: { Subtype: :Type1, BaseFont: :Helvetica } } }
+    page[:Contents] = stream("0 0 20 20 re W n BT /F1 12 Tf 3 Tr (A) Tj 7 Tr (B) Tj ET")
+    expect(page.fidelity[:color_spaces]).to be_empty
+    page[:Contents] = stream("BT /F1 12 Tf (A) Tj ET")
+    expect(page.fidelity[:color_spaces]).to eq([{ family: :DeviceGray, components: 1 }])
+  end
+
+  it "uses the initial fill colour for stencil images" do
+    mask = stream("x", Subtype: :Image, Width: 1, Height: 1, ImageMask: true, BitsPerComponent: 1)
+    page[:Resources] = { XObject: { Mask: mask } }
+    page[:Contents] = stream("/Mask Do")
+    expect(page.fidelity[:color_spaces]).to eq([{ family: :DeviceGray, components: 1 }])
+    page[:Contents] = stream("BI /W 1 /H 1 /IM true ID x\nEI")
+    expect(page.fidelity[:color_spaces]).to eq([{ family: :DeviceGray, components: 1 }])
+  end
+
   it "resolves default spaces in the active form and restores the page's selections" do
     defaults = { DefaultGray: [:CalGray, {}], DefaultCMYK: [:ICCBased, stream("profile", N: 4)] }
     form = stream("0 G /DeviceCMYK cs 0 0 0 1 k", Subtype: :Form, Resources: { ColorSpace: defaults })
@@ -139,6 +177,23 @@ RSpec.describe Pdfrb::Fidelity do
     expect(runs.first).to include(font_name: :F1, font_size: 9, ctm: [2, 0, 0, 2, 0, 0])
   end
 
+  it "carries a numeric-only TJ adjustment into the next text clip without adding a glyph run" do
+    page[:Resources] = { Font: { F1: { Subtype: :Type1, BaseFont: :Helvetica } } }
+    page[:Contents] = stream("BT /F1 12 Tf 7 Tr [500] TJ (A) Tj ET")
+    shifted = Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity
+    page[:Contents] = stream("BT /F1 12 Tf 7 Tr (A) Tj ET")
+    expect(shifted).not_to eq(page.fidelity)
+    runs = shifted[:clipping_paths].first[:runs]
+    expect(runs).to contain_exactly(include(items: ["41"], text_matrix: [1, 0, 0, 1, -6, 0]))
+  end
+
+  it "applies scaled TJ adjustments in text space until a new line position is set" do
+    page[:Resources] = { Font: { F1: { Subtype: :Type1, BaseFont: :Helvetica } } }
+    page[:Contents] = stream("BT /F1 12 Tf 50 Tz 7 Tr 0 1 -1 0 10 20 Tm [600 () -100] TJ (B) Tj 0 0 Td (C) Tj ET")
+    runs = page.fidelity[:clipping_paths].first[:runs]
+    expect(runs.map { |run| run[:text_matrix].last(2) }).to eq([[10, 17], [10, 20]])
+  end
+
   it "scopes form resources and captures the form group, bounding box and explicit clip" do
     form = stream(
       "custom BT /F1 10 Tf (inner) Tj ET 1 2 m 3 4 l W S",
@@ -154,7 +209,7 @@ RSpec.describe Pdfrb::Fidelity do
         { resource: [:F1], base_font: "Helvetica", embedded: false },
         { resource: %i[Stamp F1], base_font: "Courier", embedded: false },
       ],
-      color_spaces: [],
+      color_spaces: [{ family: :DeviceGray, components: 1 }],
       transparency_groups: [
         { resource: [:Stamp], kind: :Group, isolated: false, knockout: true, color_space: nil },
       ],

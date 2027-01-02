@@ -47,6 +47,8 @@ module Eikogram
       end
 
       def update_text_state(**overrides)
+        # Line positioning discards any TJ displacement on the previous line.
+        overrides[:text_matrix] = overrides[:line_matrix] if overrides.key?(:line_matrix)
         super
         name = overrides[:font_name]
         return unless name
@@ -71,8 +73,18 @@ module Eikogram
         font = graphics_state.font&.first || dictionary(resource(:Font, state.font_name))
         return show_type3_glyphs(font, state, items) if font && plain(font[:Subtype]) == :Type3
 
-        return unless @text_runs && state.rendering_mode.between?(4, 7)
+        # TJ moves the text matrix even when its array contains no glyphs.
+        # The current run starts at the old matrix and keeps its own offsets.
+        adjustment = items.sum { |item| item.is_a?(Numeric) ? item : 0 }
+        unless adjustment.zero?
+          distance = -adjustment * state.font_size / 1000.0 * state.horizontal_scaling / 100.0
+          update_text_state(text_matrix: state.text_matrix * Model::Matrix.translate(distance, 0))
+        end
         return unless items.any? { |item| item.is_a?(String) && !item.empty? }
+
+        mode = state.rendering_mode
+        record_initial_color(fill: [0, 2, 4, 6].include?(mode), stroke: [1, 2, 5, 6].include?(mode))
+        return unless @text_runs && mode.between?(4, 7)
 
         # Character codes are arbitrary bytes. Keep TJ adjustments between
         # the hex strings so a change in glyph placement remains visible.
@@ -90,12 +102,17 @@ module Eikogram
       end
 
       def update_graphics_state(**overrides)
+        previous = graphics_state
         super
-        color = overrides[:fill_color] || overrides[:stroke_color]
-        record_color(color) if color
+        record_color(overrides[:fill_color], previous.fill_color) if overrides[:fill_color]
+        record_color(overrides[:stroke_color], previous.stroke_color) if overrides[:stroke_color]
         record_clip(overrides[:clip_path].last) if overrides[:clip_path]
         record_font(@scope, overrides[:font].first) if overrides[:font]
         @applied_mask = overrides[:soft_mask] if overrides.key?(:soft_mask)
+      end
+
+      def paint_path(fill:, stroke:, **)
+        record_initial_color(fill: fill, stroke: stroke)
       end
 
       def apply_extgstate(name)
@@ -119,6 +136,7 @@ module Eikogram
 
       def draw_image(image, _state)
         fields = dictionary(image)
+        record_initial_color(fill: true, stroke: false) if plain(fields[:ImageMask]) == true
         record_space(fields[:ColorSpace])
         mask = dictionary(fields[:SMask])
         return unless mask
@@ -128,6 +146,7 @@ module Eikogram
       end
 
       def inline_image(image)
+        record_initial_color(fill: true, stroke: false) if image.image_mask?
         record_space(image.color_space)
       end
 
@@ -173,11 +192,24 @@ module Eikogram
         @fonts << entry.to_h.except(:page_indices).compact.merge(resource: path)
       end
 
-      def record_color(color)
+      # A nil colour slot still uses the initial DeviceGray space. Only
+      # count it when the corresponding side actually paints.
+      def record_initial_color(fill:, stroke:)
+        return unless (fill && graphics_state.fill_color.nil?) || (stroke && graphics_state.stroke_color.nil?)
+
+        record_space(:DeviceGray)
+      end
+
+      def record_color(color, previous)
         kind, value = color
         case kind
         when :color_space then record_space(value)
-        when :components_n then record_pattern(value.last) if value.last.is_a?(Symbol)
+        when :components, :components_n
+          if kind == :components_n && value.last.is_a?(Symbol)
+            record_pattern(value.last)
+          elsif previous.nil?
+            record_space(:DeviceGray)
+          end
         else record_space(DEVICE_SPACES[kind])
         end
       end
