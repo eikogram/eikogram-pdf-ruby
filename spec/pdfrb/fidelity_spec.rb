@@ -25,6 +25,12 @@ RSpec.describe Pdfrb::Fidelity do
       Calibrated: [:ICCBased, stream("profile", N: 3)], Unused: :DeviceCMYK }
   end
 
+  def pattern_inventory(pattern)
+    page[:Resources] = { Pattern: { P1: pattern } }
+    page[:Contents] = stream("/Pattern cs /P1 scn 0 0 50 50 re f")
+    Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity
+  end
+
   def drawing
     font = document.add({ Type: :Font, Subtype: :Type1, BaseFont: :Helvetica })
     fonts = document.add({ F1: font.ref, Spare: { Subtype: :Type1, BaseFont: :Courier } })
@@ -186,6 +192,58 @@ RSpec.describe Pdfrb::Fidelity do
     result = Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity
     expect(result[:color_spaces].map { |entry| entry[:family] }).to eq(%i[CalRGB DeviceCMYK DeviceGray DeviceRGB])
     expect(result[:transparency_groups]).to eq([{ resource: [:Im], kind: :SMask, subtype: :Image }])
+  end
+
+  it "detects drawing channels lost when a tiling pattern cell is replaced" do
+    content = "/Sp cs 1 scn 0 0 5 5 re W n BT /F1 9 Tf (x) Tj ET badop"
+    resources = { ColorSpace: { Sp: color_spaces[:Spot] }, Font: { F1: { BaseFont: :Helvetica, Subtype: :Type1 } } }
+    fields = { Type: :Pattern, PatternType: 1, PaintType: 1, TilingType: 1, BBox: [0, 0, 10, 10],
+               XStep: 10, YStep: 10, Resources: document.add(resources).ref }
+    before = pattern_inventory(stream(content, **fields))
+    after = pattern_inventory(stream("0 g 0 0 5 5 re f", **fields))
+
+    expect(before).not_to eq(after)
+    expect(before[:fonts]).to eq([{ resource: %i[P1 F1], base_font: "Helvetica", subtype: :Type1, embedded: false }])
+    expect(before[:color_spaces]).to include(
+      { resource: [:P1], family: :Pattern, pattern_type: 1 },
+      { resource: %i[P1 Sp], family: :Separation, components: 1, alternate: :DeviceRGB, colorant_names: ["Vermilion"] }
+    )
+    expect(before[:clipping_paths]).to include(
+      { resource: [:P1], rule: :nonzero, path: [["re", [0, 0, 5, 5], [1, 0, 0, 1, 0, 0]]] }
+    )
+    expect(before[:unsupported_operators]).to eq([{ resource: [:P1], operator: "badop", offset: content.index("badop") }])
+    expect(after[:fonts]).to be_empty
+    expect(after[:unsupported_operators]).to be_empty
+  end
+
+  it "records a shading's Separation through a pattern just as it does through sh" do
+    shading = document.add({ ShadingType: 2, ColorSpace: color_spaces[:Spot] })
+    page[:Resources] = { Shading: { Gradient: shading.ref } }
+    page[:Contents] = stream("/Gradient sh")
+    direct = page.fidelity[:color_spaces]
+    before = pattern_inventory({ PatternType: 2, Shading: shading.ref })
+    after = pattern_inventory({ PatternType: 2, Shading: { ShadingType: 2, ColorSpace: :DeviceRGB } })
+
+    expect(before).not_to eq(after)
+    expect(direct.first[:family]).to eq(:Separation)
+    expect(before[:color_spaces]).to include(*direct, { resource: [:P1], family: :Pattern, pattern_type: 2 })
+    expect(after[:color_spaces]).to include({ family: :DeviceRGB, components: 3 })
+  end
+
+  it "follows the final name in uncoloured stroke patterns and guards cyclic cells" do
+    cell = stream("/Pattern cs /Loop scn 0 0 1 1 re f", PatternType: 1)
+    document.resolve(cell)[:Resources] = { Pattern: { Loop: cell } }
+    page[:Resources] = { Pattern: { P: cell }, ColorSpace: { Uncolored: [:Pattern, :DeviceRGB] } }
+    page[:Contents] = stream("/Uncolored CS 1 0 0 /P SCN 0 0 5 5 re S")
+    expect { page.fidelity }.to raise_error(Eikogram::Pdf::FormRecursionError, /invokes itself/)
+  end
+
+  it "reports the same Indexed family and base for abbreviated and full inline image arrays" do
+    page[:Contents] = stream("BI /W 1 /H 1 /BPC 8 /CS [/I /RGB 0 <000000>] ID a\nEI")
+    abbreviated = page.fidelity[:color_spaces]
+    page[:Contents] = stream("BI /W 1 /H 1 /BPC 8 /CS [/Indexed /DeviceRGB 0 <000000>] ID a\nEI")
+    expect(abbreviated).to eq([{ family: :Indexed, components: 1, base: :DeviceRGB }])
+    expect(abbreviated).to eq(page.fidelity[:color_spaces])
   end
 
   it "returns all five empty channels for a blank page" do

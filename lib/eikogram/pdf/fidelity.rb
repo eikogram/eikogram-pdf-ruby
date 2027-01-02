@@ -3,7 +3,7 @@
 module Eikogram
   module Pdf
     # A page's lossiness ledger. Resource paths are PDF names from the
-    # page down through any enclosing forms, so two local /F1s stay distinct.
+    # page through enclosing forms and patterns, so local /F1s stay distinct.
     # Selections are sets, while clips and unsupported operators are events
     # in drawing order (byte offsets are local to the containing stream).
     class Fidelity < Content::Processor
@@ -114,7 +114,7 @@ module Eikogram
       end
 
       def inline_image(image)
-        record_space(image.color_space || image.header[:ColorSpace])
+        record_space(image.color_space)
       end
 
       def draw_shading(shading, _state)
@@ -150,8 +150,34 @@ module Eikogram
       end
 
       def record_color(color)
-        kind, name = color
-        record_space(kind == :color_space ? name : DEVICE_SPACES[kind])
+        kind, value = color
+        case kind
+        when :color_space then record_space(value)
+        when :components_n then record_pattern(value.last) if value.last.is_a?(Symbol)
+        else record_space(DEVICE_SPACES[kind])
+        end
+      end
+
+      # In scn/SCN the pattern name follows any base colour components.
+      # Walk one cell per selection, using the form walk's resource scope,
+      # graphics state, recursion guard and aggregate decoded byte limit.
+      def record_pattern(name)
+        pattern = resolve(resource(:Pattern, name))
+        fields = dictionary(pattern)
+        return unless fields
+
+        type = plain(fields[:PatternType])
+        return unless type.is_a?(Integer)
+
+        in_resource(name) do
+          @spaces << { resource: @scope, family: :Pattern, pattern_type: type }
+          case type
+          when 1 then paint_form(name, pattern, fields)
+          when 2
+            shading = typed_shading(resolve(fields[:Shading]))
+            draw_shading(shading, graphics_state) if shading
+          end
+        end
       end
 
       def record_space(value)

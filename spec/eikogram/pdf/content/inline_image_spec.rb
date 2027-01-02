@@ -31,6 +31,14 @@ RSpec.describe Eikogram::Pdf::Content::InlineImage do
     expect(mask.expected_decoded_size).to be_nil
   end
 
+  it "expands Indexed array names without modifying the input or lookup bytes" do
+    image = parse("BI /W 1 /H 1 /BPC 8 /CS [/I /RGB 0 <0000ff>] ID a\nEI")
+    expect(image.color_space).to eq([:Indexed, :DeviceRGB, 0, "\x00\x00\xff".b])
+    expect(image.header[:ColorSpace].first(2)).to eq(%i[I RGB])
+    expect(image.components).to eq(1)
+    expect(image.expected_decoded_size).to eq(1)
+  end
+
   it "returns raw data when no filter is declared" do
     image = parse("BI\n/W 1 /H 1 /CS /G /BPC 8\nID \x80\nEI\n")
     expect(image.filters).to eq([])

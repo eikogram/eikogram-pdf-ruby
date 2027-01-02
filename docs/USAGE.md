@@ -253,24 +253,30 @@ their `base`. Forms report `bbox` and their transparency `group`.
 ## Comparing page fidelity
 
 Call `page.fidelity` before and after a transformation to compare the
-channels used by the drawing. Each call walks the page and the forms it
-invokes, including soft-mask groups. The returned frozen hash lists
+channels used by the drawing. Each call walks the page, invoked forms,
+soft-mask groups and selected patterns. The returned frozen hash lists
 `:fonts`, `:color_spaces` and `:transparency_groups` once per distinct
 selection, sorted by resource path and description. A `:resource` path
 of `[:Stamp, :F1]` identifies font `/F1` inside form `/Stamp`. An empty
 path refers to the page itself. Device colour selections use the active
 resource dictionary's `/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK`
-substitution when present.
+substitution when present. Inline images expand colour abbreviations,
+including the base of an Indexed space.
+
+Each pattern selected by `scn` or `SCN` appears in `:color_spaces` with
+its resource path and `:pattern_type`. The walk inspects one tiling cell
+per selection, so `[:P1, :F1]` identifies a font inside pattern `/P1`.
+Shading patterns report the shading's colour space just as `sh` does.
 
 `:clipping_paths` and `:unsupported_operators` preserve drawing order and
 repetitions. Each vector clip records its winding rule, path commands and
-the transformation matrix in effect at each command. Form bounding boxes
+the transformation matrix in effect at each command. Form and cell bounding boxes
 also contribute clips. Text shown in rendering modes 4–7 contributes a
 single `kind: :text` clip per text object at `ET`. Its `runs` describe the
 glyphs through the text state, matrices and `items` (hexadecimal character
 codes interleaved with numeric spacing adjustments). Each unsupported
-operator carries its name and byte offset within the decoded page or
-form content.
+operator carries its name and byte offset within the decoded page, form
+or pattern content.
 
 ## Walking Content with a Processor (gs, sh, Do)
 

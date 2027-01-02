@@ -46,13 +46,18 @@ module Eikogram
         def decode; header[:Decode]; end
         def interpolate?; header[:Interpolate] == true; end
 
-        # /ColorSpace with the inline abbreviation expanded
-        # (/G -> /DeviceGray etc.).
+        # Expand both names in an Indexed space, leaving its lookup data
+        # and the original header intact.
         def color_space
           cs = header[:ColorSpace]
-          return nil unless cs.is_a?(::Symbol)
+          return COLOR_SPACE_ABBREVIATIONS.fetch(cs, cs) if cs.is_a?(::Symbol)
+          return unless cs.is_a?(::Array)
+          return cs unless %i[I Indexed].include?(cs.first)
 
-          COLOR_SPACE_ABBREVIATIONS.fetch(cs, cs)
+          expanded = cs.dup
+          expanded[0] = :Indexed
+          expanded[1] = COLOR_SPACE_ABBREVIATIONS.fetch(cs[1], cs[1]) if cs[1].is_a?(::Symbol)
+          expanded.freeze
         end
 
         # Decoded filter chain as an array of Symbols; nil when the
@@ -79,7 +84,7 @@ module Eikogram
 
         # Number of colour components implied by /ColorSpace.
         def components
-          case color_space
+          case Array(color_space).first
           when :DeviceGray, :Indexed then 1
           when :DeviceRGB then 3
           when :DeviceCMYK then 4
