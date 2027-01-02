@@ -25,8 +25,7 @@ module Eikogram
             when String
               item.each_byte do |code|
                 draw_type3_glyph(font, procedures, names[code], cursor * transform)
-                spacing = state.char_spacing + (code == 32 ? state.word_spacing : 0)
-                advance = (glyph_width_for(font, code) * matrix.a * size) + spacing
+                advance = glyph_advance(font, code, state, matrix.a)
                 cursor *= Model::Matrix.translate(advance * scale, 0)
               end
             end
@@ -42,15 +41,6 @@ module Eikogram
           fields = { Resources: font[:Resources] || procedure.value[:Resources], Matrix: matrix.to_a }
           path = [graphics_state.text_state.font_name, name].compact
           in_resource(*path) { paint_form(name, procedure, fields) }
-        end
-
-        def glyph_width_for(font, code)
-          widths = plain(font[:Widths])
-          first = plain(font[:FirstChar])
-          return 0 unless widths.is_a?(Array) && first.is_a?(Integer) && code >= first
-
-          width = plain(widths[code - first])
-          width.is_a?(Numeric) ? width : 0
         end
 
         # Each integer in /Differences starts a new consecutive run of

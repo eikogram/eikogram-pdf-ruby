@@ -110,6 +110,33 @@ RSpec.describe Pdfrb::Fidelity do
     expect(result).to eq(page.fidelity)
   end
 
+  ["0 g % note ", "0 g % note (x)"].each do |comment|
+    it "ends the trailing comment in #{comment.inspect} before the next stream" do
+      page[:Resources] = { Font: { F1: { Subtype: :Type1, BaseFont: :Helvetica } } }
+      drawing = "BT /F1 9 Tf (x) Tj ET 0 0 5 5 re W n badop"
+      page[:Contents] = [stream(comment), stream(drawing)]
+      parsed = Eikogram::Pdf.parse(pdf_bytes).pages.first
+      expect(parsed.decoded_content).to eq(comment + drawing)
+      result = parsed.fidelity
+      page[:Contents] = stream("#{comment}\n#{drawing}")
+      expect(result).to eq(page.fidelity)
+      expect(result[:fonts]).to contain_exactly(include(resource: [:F1], base_font: "Helvetica"))
+      expect(result[:clipping_paths]).to contain_exactly(
+        include(rule: :nonzero, path: [["re", [0, 0, 5, 5], [1, 0, 0, 1, 0, 0]]])
+      )
+      expect(result[:unsupported_operators]).to contain_exactly(include(operator: "badop"))
+    end
+  end
+
+  it "keeps offsets unchanged for percent bytes in text and images and an existing comment newline" do
+    parts = ["BT /F1 9 Tf (50%) Tj ET ", "BI /W 1 /H 1 /BPC 8 /CS /G ID % EI ", "% note ", "", "\nbadop"]
+    page[:Resources] = { Font: { F1: { Subtype: :Type1, BaseFont: :Helvetica } } }
+    page[:Contents] = parts.map { |part| stream(part) }
+    expect(page.fidelity[:unsupported_operators]).to eq(
+      [{ resource: [], operator: "badop", offset: parts.join.index("badop") }]
+    )
+  end
+
   it "detects removal of an inherited ICC default used by rg" do
     spaces = document.add({ DefaultRGB: [:ICCBased, stream("profile", N: 3)], DefaultGray: [:CalGray, {}] })
     page.parent[:Resources] = { ColorSpace: spaces.ref }
@@ -460,6 +487,24 @@ RSpec.describe Pdfrb::Fidelity do
     clips = page.fidelity[:clipping_paths]
     expect(clips.map { |clip| clip[:resource] }).to eq([%i[T3 a], %i[T3 logo], %i[T3 a]])
     expect(clips.map { |clip| clip[:path].first.last.last(2) }).to eq([[1, 2], [10, 2], [20, 2]])
+  end
+
+  it "positions a Type 3 glyph clip after a preceding TrueType glyph's advance" do
+    font = type3_font({ a: stream("1000 0 d0 0 0 1 1 re W n") },
+                      FontMatrix: [0.001, 0, 0, 0.001, 0, 0], Widths: [1000, 1000])
+    regular = { Subtype: :TrueType, FirstChar: 65, LastChar: 65, Widths: [1000] }
+    page[:Resources] = { Font: { F1: regular, T: font.ref } }
+    page[:Contents] = stream("BT /F1 10 Tf (A) Tj /T 10 Tf (a) Tj ET")
+    clip = Eikogram::Pdf.parse(pdf_bytes).pages.first.fidelity[:clipping_paths].fetch(0)
+    expect(clip[:resource]).to eq(%i[T a])
+    expect(clip[:path].first.last).to eq([0.01, 0, 0, 0.01, 10, 0])
+  end
+
+  it "combines simple font widths, character and word spacing and TJ adjustments before scaling" do
+    page[:Resources] = { Font: { F1: { Subtype: :Type1, FirstChar: 32, LastChar: 33, Widths: [300, 500] } } }
+    page[:Contents] = stream("BT /F1 10 Tf 1 Tc 2 Tw 50 Tz 7 Tr [(!) 200 ( )] TJ (!) Tj ET")
+    runs = page.fidelity[:clipping_paths].first[:runs]
+    expect(runs.map { |run| run[:text_matrix].last(2) }).to eq([[0, 0], [5, 0]])
   end
 
   context "when a form shows text with the page's selected font" do

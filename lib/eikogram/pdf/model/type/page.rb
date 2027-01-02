@@ -40,7 +40,7 @@ module Eikogram
 
           # Resolve and concatenate the page's content-stream bytes.
           # /Contents is either a single Stream or an array of Streams.
-          # For token walks, separate adjacent tokens at stream boundaries.
+          # For token walks, separate tokens and end trailing comments at stream boundaries.
           # The default preserves the original decoded bytes.
           def decoded_content(separate_streams: false)
             contents = value[:Contents]
@@ -51,19 +51,23 @@ module Eikogram
               raise Eikogram::Pdf::FilterError, "Page content decoded byte limit must be a non-negative integer"
             end
 
+            previous = nil
             content_streams.each_with_object(+"".b) do |ref_or_stream, buf|
               stream = document.resolve(ref_or_stream)
               next unless stream.is_a?(Eikogram::Pdf::Model::Cos::Stream)
 
               # Each occurrence contributes bytes, even for a cached reference.
               decoded = stream.decoded_stream
-              separate = separate_streams && needs_token_separator?(buf, decoded)
+              next if decoded.empty?
+
+              separate = separate_streams && previous && needs_token_separator?(previous, decoded)
               if decoded.bytesize + (separate ? 1 : 0) > limit - buf.bytesize
                 raise Eikogram::Pdf::FilterError, "Page content decoded byte limit exceeded (#{limit})"
               end
 
               buf << "\n" if separate
               buf << decoded
+              previous = decoded
             end
           end
 
@@ -218,9 +222,14 @@ module Eikogram
           private
 
           def needs_token_separator?(previous, following)
-            return false if previous.empty? || following.empty?
+            return false if previous.end_with?("\n") || following.start_with?("\n")
 
-            !PdfConstants::TERMINATORS.include?(previous[-1]) && !PdfConstants::TERMINATORS.include?(following[0])
+            terminators = PdfConstants::TERMINATORS
+            return true unless terminators.include?(previous[-1]) || terminators.include?(following[0])
+
+            # A space or delimiter cannot end a comment. Check only the
+            # preceding stream, so a long /Contents array stays linear.
+            Content::Parser.trailing_comment?(previous, config: document.config)
           end
 
           def content_streams

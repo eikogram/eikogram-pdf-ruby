@@ -287,11 +287,13 @@ single `kind: :text` clip per text object at `ET`. Its `runs` describe the
 glyphs through the text state, matrices and `items` (hexadecimal character
 codes interleaved with numeric spacing adjustments). Numeric `TJ` adjustments
 also shift subsequent runs along the font's writing direction, even when
-the array contains no glyphs. Horizontal scaling applies only to horizontal
-adjustments. Each unsupported operator carries its name and byte offset
+the array contains no glyphs. For simple fonts, the walk uses declared
+`/Widths`, character spacing and word spacing to advance into subsequent
+runs, including across font changes. Horizontal scaling applies only to
+horizontal advances. Each unsupported operator carries its name and byte offset
 within the decoded page, form, pattern or glyph content. For a page with
 multiple content streams, the walk keeps drawing state across streams and
-inserts one newline wherever adjacent tokens would run together. Page
+inserts a newline to separate adjacent tokens or end a trailing comment. Page
 offsets include those separators. Calling `page.decoded_content` without
 options still returns the original concatenated bytes.
 

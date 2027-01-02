@@ -71,18 +71,9 @@ module Eikogram
         font = graphics_state.font&.first || dictionary(resource(:Font, state.font_name))
         return show_type3_glyphs(font, state, items) if font && plain(font[:Subtype]) == :Type3
 
-        # TJ moves the text matrix even when its array contains no glyphs.
-        # The current run starts at the old matrix and keeps its own offsets.
-        adjustment = items.sum { |item| item.is_a?(Numeric) ? item : 0 }
-        unless adjustment.zero?
-          distance = -adjustment * state.font_size / 1000.0
-          shift = if vertical_writing?(font)
-                    Model::Matrix.translate(0, distance)
-                  else
-                    Model::Matrix.translate(distance * state.horizontal_scaling / 100.0, 0)
-                  end
-          update_text_state(text_matrix: state.text_matrix * shift)
-        end
+        # Record this run at its original matrix, but carry its advance
+        # into later showing operators, even across a change of font.
+        advance_text(font, state, items)
         return unless items.any? { |item| item.is_a?(String) && !item.empty? }
 
         mode = state.rendering_mode
@@ -193,6 +184,33 @@ module Eikogram
       def record_font(path, font)
         entry = @font_inventory.describe_font(font)
         @fonts << entry.to_h.except(:page_indices).compact.merge(resource: path)
+      end
+
+      def advance_text(font, state, items)
+        # Only simple fonts index /Widths by single-byte character codes.
+        simple = font && plain(font[:Subtype]) != :Type0
+        distance = items.sum do |item|
+          next -item * state.font_size / 1000.0 if item.is_a?(Numeric)
+          next 0 unless simple && item.is_a?(String)
+
+          item.each_byte.sum { |code| glyph_advance(font, code, state, 0.001) }
+        end
+        return if distance.zero?
+
+        shift = if vertical_writing?(font)
+                  Model::Matrix.translate(0, distance)
+                else
+                  Model::Matrix.translate(distance * state.horizontal_scaling / 100.0, 0)
+                end
+        update_text_state(text_matrix: state.text_matrix * shift)
+      end
+
+      def glyph_advance(font, code, state, unit)
+        widths = plain(font[:Widths])
+        first = plain(font[:FirstChar])
+        width = plain(widths[code - first]) if widths.is_a?(Array) && first.is_a?(Integer) && code >= first
+        spacing = state.char_spacing + (code == 32 ? state.word_spacing : 0)
+        width.is_a?(Numeric) ? (width * unit * state.font_size) + spacing : spacing
       end
 
       def vertical_writing?(font)
