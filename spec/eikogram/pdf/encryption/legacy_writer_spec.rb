@@ -4,16 +4,42 @@ require "spec_helper"
 require "base64"
 
 RSpec.describe "PDFs encrypted by the 0.8.20 writer" do
+  def read_title(fixture)
+    bytes = Base64.decode64(read_fixture("pdfs", "encryption", "#{fixture}.pdf.b64"))
+    document = Eikogram::Pdf.parse(bytes, config: { "encryption.password" => "reader" })
+    document.metadata[:Title]
+  end
+
   # Generated with the 0.8.20 gem, one blank page, Title "confidential title",
   # and encrypt!(user_password: "reader", bits: bits). Keep these bytes
   # independent of the current writer's round-trip tests.
   [40, 128, 256].each do |bits|
     it "reports how to migrate legacy #{bits}-bit metadata with the correct password" do
-      bytes = Base64.decode64(read_fixture("pdfs", "encryption", "legacy-#{bits}.pdf.b64"))
-      expect do
-        document = Eikogram::Pdf.parse(bytes, config: { "encryption.password" => "reader" })
-        document.metadata[:Title]
-      end.to raise_error(Eikogram::Pdf::EncryptionError, /legacy eikogram-pdf encryption.*re-encrypt/)
+      expect { read_title("legacy-#{bits}") }
+        .to raise_error(Eikogram::Pdf::EncryptionError, /legacy eikogram-pdf encryption.*re-encrypt/)
     end
+  end
+
+  # The 0.8.20 CLI wrote /P 3896 for --permissions print. These two files
+  # have one blank page, Title "Secret Title" and --password reader.
+  %w[legacy-40 legacy-cli-40].each do |fixture|
+    it "directs #{fixture} users to a known good source because RC4-40 recovery is unreliable" do
+      expect { read_title(fixture) }
+        .to raise_error(Eikogram::Pdf::EncryptionError, /legacy eikogram-pdf encryption.*RC4-40.*original plaintext/)
+    end
+  end
+
+  it "reports the AES migration steps for legacy CLI files with explicit permissions" do
+    expect { read_title("legacy-cli-128") }
+      .to raise_error(Eikogram::Pdf::EncryptionError, /legacy eikogram-pdf encryption.*original gem version.*re-encrypt/)
+  end
+
+  it "accepts standard permission bits even with matching 16-character hex IDs and padded /U" do
+    document = Eikogram::Pdf::Document.new
+    dictionary = { Filter: :Standard, V: 2, R: 3, Length: 40, P: -4, U: ("u" * 16) + ("\0" * 16) }
+    document.trailer[:ID] = ["0123456789abcdef"] * 2
+    document.trailer[:Encrypt] = document.add(dictionary).ref
+
+    expect(Eikogram::Pdf::Encryption.dictionary_for(document)).to eq(dictionary)
   end
 end

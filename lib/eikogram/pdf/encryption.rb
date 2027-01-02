@@ -64,12 +64,22 @@ module Eikogram
         return dictionary unless dictionary.is_a?(Model::Cos::Dictionary)
 
         if legacy_writer?(document.trailer[:ID], dictionary.value)
-          raise Eikogram::Pdf::EncryptionError,
-                "unsupported legacy eikogram-pdf encryption. Decrypt with the original gem version, " \
-                "then re-encrypt with the current version"
+          guidance = if dictionary.value[:Length] == 40
+                       "RC4-40 decryption can silently corrupt text. Restore the original plaintext " \
+                         "or a verified unencrypted backup, then re-encrypt with the current version"
+                     else
+                       "Decrypt with the original gem version's Ruby API, verify the saved copy, " \
+                         "then re-encrypt with the current version"
+                     end
+          raise Eikogram::Pdf::EncryptionError, "unsupported legacy eikogram-pdf encryption. #{guidance}"
         end
         dictionary.value
       end
+
+      # Only bits 3–6 and 9–12 were configurable. The API set every other
+      # bit, while the CLI cleared them all for explicit --permissions.
+      LEGACY_RESERVED_BITS = ~0x0F3C
+      private_constant :LEGACY_RESERVED_BITS
 
       # The old writer had no format marker. Match its paired 16-character
       # hex IDs, reserved /P bits and revision-specific dictionary together.
@@ -77,7 +87,10 @@ module Eikogram
       def legacy_writer?(ids, dict)
         return false unless ids.is_a?(Array) || ids.is_a?(Model::PdfArray)
         return false unless ids[0].is_a?(String) && ids[0].match?(/\A[0-9a-f]{16}\z/) && ids[0] == ids[1]
-        return false unless dict[:Filter] == :Standard && dict[:P].is_a?(Integer) && dict[:P].allbits?(3)
+        return false unless dict[:Filter] == :Standard && dict[:P].is_a?(Integer)
+
+        reserved = dict[:P] & LEGACY_RESERVED_BITS
+        return false unless reserved.zero? || reserved == LEGACY_RESERVED_BITS
 
         case [dict[:V], dict[:R], dict[:Length]]
         when [2, 3, 40], [4, 4, 128]

@@ -26,10 +26,14 @@ All notable changes to the eikogram-pdf gem will be documented in this file.
   used non-standard encryption. The reader raises `Eikogram::Pdf::EncryptionError`
   when it recognizes these files, even with the correct password. RC4-40
   can otherwise return corrupted text without warning.
-* To migrate, use the gem version that wrote the file and the original
-  password to decrypt it. Save a decrypted copy, then re-encrypt it with
-  the current version. Verify the title and page contents before replacing
-  the original.
+* For RC4-40, restore the original plaintext PDF or a verified unencrypted
+  backup and re-encrypt it with the current version. Even the version that
+  wrote the file can produce a corrupted copy without reporting an error.
+* For AES-128 and AES-256, use the original gem version's Ruby API to open
+  the PDF with the original password. Load all objects with
+  `document.each_indirect_object.to_a` before calling `document.decrypt!`,
+  then write a separate copy. Reopen it and verify the title and page
+  contents before re-encrypting it with the current version.
 
 ### Added
 
