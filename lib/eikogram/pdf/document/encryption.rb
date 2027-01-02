@@ -83,7 +83,7 @@ module Eikogram
             )
             password = document.config["encryption.password"] || ""
             unless handler.verify_user_password?(password)
-              raise Eikogram::Pdf::EncryptionError,
+              raise Eikogram::Pdf::EncryptionError::InvalidPassword,
                     "document is encrypted and the password does not verify"
             end
             handler

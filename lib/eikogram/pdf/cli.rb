@@ -122,13 +122,15 @@ module Eikogram
 
       desc "encrypt INPUT OUTPUT --password PASSWORD", "Encrypt a PDF with RC4 or AES"
       method_option :password, type: :string, required: true
+      method_option :source_password, type: :string,
+                                      desc: "Input PDF password (defaults to --password, then the empty password)"
       method_option :owner_password, type: :string, default: nil
       method_option :bits, type: :numeric, default: 128, banner: "40|128|256"
       method_option :permissions, type: :string, default: "",
                                   banner: "print,copy,modify,annotate,fill,extract,assemble,print-hq"
       def encrypt(input, output)
         doc = open_doc(input)
-        doc.decrypt! if doc.encryption.encrypted?
+        decrypt_input(doc) if doc.encryption.encrypted?
         bits = options[:bits]
         password = options[:password]
         owner_pw = options[:owner_password] || password
@@ -332,6 +334,16 @@ module Eikogram
         end
       end
 
+      def decrypt_input(doc)
+        doc.config["encryption.password"] = options[:source_password] || options[:password]
+        doc.decrypt!
+      rescue Eikogram::Pdf::EncryptionError::InvalidPassword
+        raise if options[:source_password] || options[:password].empty?
+
+        doc.config["encryption.password"] = ""
+        doc.decrypt!
+      end
+
       def parse_permissions(spec)
         return -1 if spec.empty? || spec == "all"
 
@@ -391,28 +403,13 @@ module Eikogram
       end
 
       def build_aes256_encrypt(doc, user_pw, owner_pw, perms)
-        require "digest/sha2"
-        require "securerandom"
-
-        val_salt = SecureRandom.random_bytes(8)
-        key_salt = SecureRandom.random_bytes(8)
-        u_hash = Digest::SHA256.digest(user_pw + val_salt)
-        u_entry = u_hash + val_salt + key_salt
-
-        o_val_salt = SecureRandom.random_bytes(8)
-        o_key_salt = SecureRandom.random_bytes(8)
-        o_hash = Digest::SHA256.digest(owner_pw + o_val_salt + u_hash)
-        o_entry = o_hash + o_val_salt + o_key_salt
-
         id0 = Eikogram::Pdf::Encryption.new_file_id
-        doc.trailer[:ID] = [id0, id0]
-
-        encrypt_dict = doc.add(
-          { Filter: :Standard, V: 5, R: 6, Length: 256, P: perms,
-            O: o_entry, U: u_entry, OE: "".b, UE: "".b },
-          type: Eikogram::Pdf::Model::Cos::Dictionary
+        handler = Eikogram::Pdf::Encryption::StandardSecurityHandler.for_v5(
+          user_password: user_pw, owner_password: owner_pw, permissions: perms, id: id0
         )
-        doc.trailer[:Encrypt] = encrypt_dict.ref
+        doc.trailer[:ID] = [id0, id0]
+        doc.trailer[:Encrypt] = doc.add(handler.encrypt_dict, type: Eikogram::Pdf::Model::Cos::Dictionary).ref
+        doc.config["encryption.handler"] = handler
         doc.config["encryption.password"] = user_pw
       end
 

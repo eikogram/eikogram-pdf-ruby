@@ -82,7 +82,8 @@ module Eikogram
         new(document, io).write_incremental
       end
 
-      def write
+      def write(io = @io)
+        @io = io
         @io.binmode
         @io.truncate(0) if @io.is_a?(StringIO)
         write_header

@@ -15,12 +15,13 @@ RSpec.describe "eikogram-pdf CLI" do
 
   after { FileUtils.remove_entry(tmpdir) }
 
-  def make_pdf(text: "Hello, CLI!", path:)
+  def make_pdf(text: "Hello, CLI!", path:, password: nil)
     doc = Eikogram::Pdf::Document.new
     doc.metadata.title = "Test PDF"
     doc.metadata.author = "RSpec"
     font = doc.fonts.add("Helvetica")
     doc.pages.add.canvas.text(text, at: [72, 720], font: font, size: 24)
+    doc.encrypt!(user_password: password) if password
     doc.write(path)
   end
 
@@ -33,6 +34,58 @@ RSpec.describe "eikogram-pdf CLI" do
     out, status = run_cli("version")
     expect(status.success?).to be(true)
     expect(out).to match(/\Aeikogram-pdf \d+\.\d+\.\d+/)
+  end
+
+  describe "re-encryption" do
+    let(:input) { File.join(tmpdir, "protected.pdf") }
+    let(:output) { File.join(tmpdir, "replacement.pdf") }
+
+    def expect_reencrypted(password, bits)
+      Eikogram::Pdf.open(output, config: { "encryption.password" => password }) do |document|
+        expect(document.resolve(document.trailer[:Encrypt])[:Length]).to eq(bits)
+        expect(document.metadata[:Title]).to eq("Test PDF")
+        expect(document.pages.first.decoded_content).to include("Hello, CLI!")
+      end
+    end
+
+    it "uses the output password when it also opens the source" do
+      make_pdf(path: input, password: "reader")
+      _, status = run_cli("encrypt", input, output, "--password", "reader", "--bits", "40")
+
+      expect(status).to be_success
+      expect_reencrypted("reader", 40)
+    end
+
+    it "accepts a separate source password when changing the password and cipher" do
+      make_pdf(path: input, password: "original")
+      _, status = run_cli("encrypt", input, output, "--source-password", "original",
+                          "--password", "replacement", "--bits", "256")
+
+      expect(status).to be_success
+      expect_reencrypted("replacement", 256)
+      old = Eikogram::Pdf.open(output, config: { "encryption.password" => "original" })
+      expect { old.metadata[:Title] }.to raise_error(Eikogram::Pdf::EncryptionError, /password/)
+    end
+
+    it "still accepts a source with an empty user password" do
+      make_pdf(path: input, password: "")
+      _, status = run_cli("encrypt", input, output, "--password", "replacement")
+
+      expect(status).to be_success
+      expect_reencrypted("replacement", 128)
+    end
+
+    it "rejects an explicit wrong source password even when the output password matches" do
+      make_pdf(path: input, password: "reader")
+      _, err, status = Open3.capture3(
+        "bundle", "exec", "ruby", eikogram_pdf_exe, "encrypt", input, output,
+        "--source-password", "wrong", "--password", "reader"
+      )
+
+      expect(status).not_to be_success
+      expect(err).to include("password does not verify")
+      expect(File.exist?(output)).to be(false)
+    end
   end
 
   it "refuses to re-encrypt a legacy file before creating an output file" do

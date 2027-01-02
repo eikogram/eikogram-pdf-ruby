@@ -2,6 +2,7 @@
 
 require "spec_helper"
 require "base64"
+require "tmpdir"
 
 RSpec.describe "PDFs encrypted by the 0.8.20 writer" do
   def open_legacy(fixture)
@@ -11,6 +12,19 @@ RSpec.describe "PDFs encrypted by the 0.8.20 writer" do
 
   def read_title(fixture)
     open_legacy(fixture).metadata[:Title]
+  end
+
+  it "preserves the original bytes when a legacy PDF is rejected during an in-place write" do
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "legacy.pdf")
+      original = Base64.decode64(read_fixture("pdfs", "encryption", "legacy-40.pdf.b64"))
+      File.binwrite(path, original)
+      document = Eikogram::Pdf.open(path, config: { "encryption.password" => "reader" })
+
+      expect { document.write(path) }
+        .to raise_error(Eikogram::Pdf::EncryptionError, /unsupported legacy eikogram-pdf encryption/)
+      expect(File.binread(path)).to eq(original)
+    end
   end
 
   it "refuses to write unread ciphertext if /Encrypt was removed directly" do

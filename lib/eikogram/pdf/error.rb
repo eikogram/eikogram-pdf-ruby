@@ -63,7 +63,9 @@ module Eikogram
     # Encryption setup, decryption, or encryption failed. Subclassed
     # further by the Encryption namespace as needed (DecryptionError,
     # UnsupportedEncryptionError).
-    class EncryptionError < Error; end
+    class EncryptionError < Error
+      class InvalidPassword < EncryptionError; end
+    end
 
     # PDF version requested or detected is not supported by Eikogram::Pdf.
     class UnsupportedVersionError < Error
