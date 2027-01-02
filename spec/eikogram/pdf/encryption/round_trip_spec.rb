@@ -35,6 +35,31 @@ RSpec.describe "encrypted round trip" do
 
   [256, 128, 40].each do |bits|
     describe "#{bits}-bit" do
+      it "preserves unread strings and streams when changing the password and cipher" do
+        doc = build_document(title: "confidential title")
+        doc.encrypt!(user_password: "original", bits: bits)
+        reopened = write_and_reopen(doc, password: "original")
+
+        reopened.encrypt!(user_password: "replacement", bits: bits == 40 ? 256 : 40)
+        copy = write_and_reopen(reopened, password: "replacement")
+
+        expect(copy.encryption).to be_encrypted
+        expect(copy.metadata[:Title]).to eq("confidential title")
+        expect(copy.pages.map(&:decoded_content)).to match([include("Secret page 1"), include("Secret page 2")])
+      end
+
+      it "requires the source password before replacing encryption" do
+        doc = build_document(title: "confidential title")
+        doc.encrypt!(user_password: "original", bits: bits)
+        reopened = write_and_reopen(doc, password: "wrong")
+        trailer = reopened.trailer.dup
+
+        expect { reopened.encrypt!(user_password: "replacement", bits: bits) }
+          .to raise_error(Eikogram::Pdf::EncryptionError, /password/)
+        expect(reopened.trailer).to eq(trailer)
+        expect(reopened.config["encryption.password"]).to eq("wrong")
+      end
+
       it "decrypts unread strings and streams before writing a plaintext copy" do
         doc = build_document(title: "confidential title")
         doc.encrypt!(user_password: "reader", bits: bits)

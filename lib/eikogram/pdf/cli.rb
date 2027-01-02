@@ -128,6 +128,7 @@ module Eikogram
                                   banner: "print,copy,modify,annotate,fill,extract,assemble,print-hq"
       def encrypt(input, output)
         doc = open_doc(input)
+        doc.decrypt! if doc.encryption.encrypted?
         bits = options[:bits]
         password = options[:password]
         owner_pw = options[:owner_password] || password
@@ -148,6 +149,8 @@ module Eikogram
 
         doc.write(output)
         puts "Encrypted #{output} (#{bits}-bit)"
+      rescue Eikogram::Pdf::EncryptionError => e
+        abort "Error: #{e.message}"
       end
 
       desc "decrypt INPUT OUTPUT --password PASSWORD", "Decrypt a PDF (remove /Encrypt)"

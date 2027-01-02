@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "spec_helper"
+require "base64"
 require "stringio"
 require "open3"
 require "tmpdir"
@@ -32,6 +33,20 @@ RSpec.describe "eikogram-pdf CLI" do
     out, status = run_cli("version")
     expect(status.success?).to be(true)
     expect(out).to match(/\Aeikogram-pdf \d+\.\d+\.\d+/)
+  end
+
+  it "refuses to re-encrypt a legacy file before creating an output file" do
+    input = File.join(tmpdir, "legacy.pdf")
+    output = File.join(tmpdir, "encrypted.pdf")
+    File.binwrite(input, Base64.decode64(read_fixture("pdfs", "encryption", "legacy-cli-40.pdf.b64")))
+
+    _, err, status = Open3.capture3(
+      "bundle", "exec", "ruby", eikogram_pdf_exe, "encrypt", input, output, "--bits", "40", "--password", "replacement"
+    )
+
+    expect(status).not_to be_success
+    expect(err).to include("unsupported legacy eikogram-pdf encryption")
+    expect(File.exist?(output)).to be(false)
   end
 
   it "reads the title of a newly encrypted 40-bit CLI file without a legacy warning" do

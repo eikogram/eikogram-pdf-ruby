@@ -15,9 +15,9 @@ module Eikogram
         def initialize(document, xref)
           @document = document
           @xref = xref
-          # The writer can add /Encrypt before lazy reads of the original
-          # plaintext objects have finished.
-          @encrypted_source = document.encryption.encrypted?
+          # Lazy reads belong to the original /Encrypt, even if the writer
+          # has since added or replaced the output encryption dictionary.
+          @source_encrypt = document.trailer&.[](:Encrypt)
           @cache = {}
           @objstm_cache = {}
         end
@@ -47,7 +47,15 @@ module Eikogram
         # only the containing ObjStm stream is encrypted — and the
         # /Encrypt dictionary is exempt (s7.6.3).
         def decrypt_loaded(obj, gen)
-          return obj if obj.nil? || !@encrypted_source
+          return obj if obj.nil? || !@source_encrypt
+
+          encrypt = document.trailer[:Encrypt]
+          unless encrypt == @source_encrypt
+            problem = encrypt ? "changed" : "missing"
+            raise Eikogram::Pdf::EncryptionError,
+                  "encrypted source has #{problem} /Encrypt while loading object #{obj.oid}"
+          end
+
           # The exemption check must precede handler construction:
           # building the handler resolves the /Encrypt dict through
           # this same funnel, which would recurse before the memo is
@@ -55,11 +63,6 @@ module Eikogram
           return obj if Eikogram::Pdf::Encryption.exempt_object?(document, obj)
 
           handler = document.encryption.reader_handler
-          unless handler
-            raise Eikogram::Pdf::EncryptionError,
-                  "encrypted source is missing /Encrypt while loading object #{obj.oid}"
-          end
-
           Eikogram::Pdf::Encryption::ValueStrings.decrypt!(obj.value, obj.oid, gen, handler)
           if obj.is_a?(Eikogram::Pdf::Model::Cos::Stream) && obj.stream
             obj.stream = handler.decrypt_stream(obj.stream, obj.oid, gen)

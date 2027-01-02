@@ -21,7 +21,29 @@ RSpec.describe "PDFs encrypted by the 0.8.20 writer" do
       .to raise_error(Eikogram::Pdf::EncryptionError, /missing \/Encrypt/)
   end
 
+  it "never reads source ciphertext using a replacement /Encrypt after direct removal" do
+    document = open_legacy("legacy-40")
+    document.trailer.delete(:Encrypt)
+
+    expect do
+      document.encrypt!(user_password: "replacement", bits: 40)
+      document.metadata[:Title]
+    end.to raise_error(Eikogram::Pdf::EncryptionError, /changed \/Encrypt/)
+  end
+
   %w[legacy-40 legacy-128 legacy-256 legacy-cli-40 legacy-cli-128].each do |fixture|
+    it "rejects re-encryption of unread #{fixture} before replacing the source settings" do
+      document = open_legacy(fixture)
+      trailer = document.trailer.dup
+
+      expect { document.encrypt!(user_password: "replacement", bits: 40) }
+        .to raise_error(Eikogram::Pdf::EncryptionError, /unsupported legacy eikogram-pdf encryption/)
+      expect(document.trailer).to eq(trailer)
+      expect(document.config["encryption.password"]).to eq("reader")
+      expect { document.write(io: StringIO.new) }
+        .to raise_error(Eikogram::Pdf::EncryptionError, /unsupported legacy eikogram-pdf encryption/)
+    end
+
     it "rejects decrypt! before the first read of #{fixture} and keeps the write guard intact" do
       document = open_legacy(fixture)
 

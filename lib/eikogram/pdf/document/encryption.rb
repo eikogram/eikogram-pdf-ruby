@@ -96,12 +96,7 @@ module Eikogram
           trailer = document.trailer
           return self unless trailer && trailer[:Encrypt]
 
-          if document.xref
-            reader_handler
-            document.each_indirect_object do |_object|
-              # Loading the object caches its decrypted strings and stream.
-            end
-          end
+          load_encrypted_source
 
           if trailer.is_a?(Eikogram::Pdf::Model::Cos::Dictionary)
             trailer.value.delete(:Encrypt)
@@ -125,7 +120,19 @@ module Eikogram
 
         private
 
+        # Changing either /ID or /Encrypt invalidates the source key. Verify
+        # the original settings and finish lazy reads before changing either.
+        def load_encrypted_source
+          return unless document.xref && encrypted?
+
+          reader_handler
+          document.each_indirect_object do |_object|
+            # Loading the object caches its decrypted strings and stream.
+          end
+        end
+
         def ensure_id!
+          load_encrypted_source
           id0 = Eikogram::Pdf::Encryption.new_file_id
           trailer = document.trailer
           if trailer.is_a?(Eikogram::Pdf::Model::Cos::Dictionary)
@@ -235,6 +242,7 @@ module Eikogram
           end
           document.config["encryption.handler"] = handler
           document.config["encryption.password"] = user_password
+          @reader_handler = nil
           dict
         end
       end
