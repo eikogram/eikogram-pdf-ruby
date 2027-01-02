@@ -75,7 +75,11 @@ module Eikogram
           return obj if Eikogram::Pdf::Encryption.exempt_object?(document, obj)
 
           handler = document.encryption.reader_handler
-          Eikogram::Pdf::Encryption::ValueStrings.decrypt!(obj.value, obj.oid, gen, handler)
+          value = Eikogram::Pdf::Encryption::ValueStrings.decrypt!(obj.value, obj.oid, gen, handler)
+          # Containers are decrypted in place. A standalone string returns
+          # new bytes that need their own wrapper before entering the cache.
+          return document.wrap(value, oid: obj.oid, gen: obj.gen) if value.is_a?(String)
+
           if obj.is_a?(Eikogram::Pdf::Model::Cos::Stream) && obj.stream
             obj.stream = handler.decrypt_stream(obj.stream, obj.oid, gen)
           end

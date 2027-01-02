@@ -58,6 +58,41 @@ RSpec.describe "encrypted round trip" do
 
   [256, 128, 40].each do |bits|
     describe "#{bits}-bit" do
+      context "with an indirect catalog language string" do
+        let(:source) do
+          doc = build_document(title: "confidential title")
+          doc.catalog.value[:Lang] = doc.add("en-GB").ref
+          doc.encrypt!(user_password: "original", bits: bits)
+          write_and_reopen(doc, password: "original")
+        end
+
+        it "caches the decrypted string under its original reference" do
+          ref = source.catalog.value.fetch(:Lang)
+          language = source.resolve(ref)
+
+          expect(language.value).to eq("en-GB".b)
+          expect(language.ref).to eq(ref)
+          expect(language.document).to equal(source)
+          expect(source.resolve(ref)).to equal(language)
+        end
+
+        it "writes the unread string as plaintext on decrypt!" do
+          source.decrypt!
+          copy = write_and_reopen(source, password: "")
+
+          expect(copy.encryption).not_to be_encrypted
+          expect(copy.resolve(copy.catalog.value.fetch(:Lang)).value).to eq("en-GB".b)
+        end
+
+        it "preserves the unread string when changing encryption" do
+          source.encrypt!(user_password: "replacement", bits: bits == 40 ? 256 : 40)
+          copy = write_and_reopen(source, password: "replacement")
+
+          expect(copy.encryption).to be_encrypted
+          expect(copy.resolve(copy.catalog.value.fetch(:Lang)).value).to eq("en-GB".b)
+        end
+      end
+
       it "preserves unread strings and streams when changing the password and cipher" do
         doc = build_document(title: "confidential title")
         doc.encrypt!(user_password: "original", bits: bits)
