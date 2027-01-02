@@ -57,14 +57,13 @@ module Eikogram
         trailer = document.trailer
         return {} unless trailer
 
-        encrypt_ref = trailer[:Encrypt]
-        return {} unless encrypt_ref
+        return {} unless trailer[:Encrypt]
 
-        encrypt_dict = document.resolve(encrypt_ref)
+        encrypt_dict = Eikogram::Pdf::Encryption.dictionary_for(document)
         return {} unless encrypt_dict
 
         handler = Eikogram::Pdf::Encryption::StandardSecurityHandler.new(
-          { Encrypt: encrypt_dict.value, ID: trailer[:ID] }
+          { Encrypt: encrypt_dict, ID: trailer[:ID] }
         )
         password = document.config["encryption.password"] || ""
         unless handler.verify_user_password?(password)

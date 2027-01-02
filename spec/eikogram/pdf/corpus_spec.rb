@@ -14,16 +14,6 @@ RSpec.describe "pdf-testsuite corpus" do
     expect(pdfs).to match_array(JSON.parse(File.read(manifest_path)).fetch("corpus").keys)
   end
 
-  def validate_document(document, file)
-    Eikogram::Pdf::Validator.validate(document)
-  rescue NoMethodError => e
-    raise unless file.start_with?("pdf20/encrypted-") && e.name == :oid &&
-      e.receiver.equal?(document.trailer[:Encrypt])
-
-    pending "Encryption.exempt_object? calls oid on the inline /Encrypt dictionary"
-    raise
-  end
-
   def walk_pages(document)
     document.pages.each do |page|
       processor = Eikogram::Pdf::Content::Processor.new(
@@ -52,7 +42,7 @@ RSpec.describe "pdf-testsuite corpus" do
     else
       it "reads, validates and walks #{file}" do
         Eikogram::Pdf.open(File.join(PDF_TESTSUITE_CORPUS, file)) do |document|
-          validate_document(document, file)
+          Eikogram::Pdf::Validator.validate(document)
           expect { walk_pages(document) }.not_to raise_error
         end
       end

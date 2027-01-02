@@ -50,14 +50,22 @@ module Eikogram
         v == 4 ? V4_AESV2_FILTERS : {}
       end
 
+      # A direct /Encrypt dictionary is already a Hash. An indirect one
+      # resolves to a COS dictionary wrapping the same kind of data.
+      def dictionary_for(document)
+        dictionary = document.resolve(document.trailer[:Encrypt])
+        dictionary.is_a?(Model::Cos::Dictionary) ? dictionary.value : dictionary
+      end
+
       # Objects whose bytes are never encrypted (both write and read
-      # directions consult this): the /Encrypt dictionary itself
+      # directions consult this): the indirect /Encrypt dictionary itself
       # (s7.6.3 — its values carry the password hashes) and
       # cross-reference streams (always cleartext).
       def exempt_object?(document, obj)
-        encrypt_oid = (document.trailer || {})[:Encrypt]&.oid
-        obj.oid == encrypt_oid ||
-          (obj.is_a?(Eikogram::Pdf::Model::Cos::Stream) && obj.value[:Type] == :XRef)
+        encrypt = (document.trailer || {})[:Encrypt]
+        return true if encrypt.is_a?(Model::Reference) && obj.oid == encrypt.oid
+
+        obj.is_a?(Eikogram::Pdf::Model::Cos::Stream) && obj.value[:Type] == :XRef
       end
     end
   end

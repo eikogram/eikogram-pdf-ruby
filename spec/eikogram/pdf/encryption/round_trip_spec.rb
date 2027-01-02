@@ -22,6 +22,17 @@ RSpec.describe "encrypted round trip" do
                                 config: { "encryption.password" => password })
   end
 
+  it "reads and rewrites a direct /Encrypt dictionary in the trailer" do
+    doc = build_document(title: "confidential title")
+    dictionary = doc.encrypt!(user_password: "reader", bits: 128)
+    doc.trailer[:Encrypt] = dictionary.value
+
+    reopened = write_and_reopen(doc, password: "reader")
+    expect(reopened.trailer[:Encrypt]).to be_a(Hash)
+    expect(reopened.metadata[:Title]).to eq("confidential title")
+    expect(write_and_reopen(reopened, password: "reader").metadata[:Title]).to eq("confidential title")
+  end
+
   [256, 128, 40].each do |bits|
     describe "#{bits}-bit" do
       it "round-trips strings and content streams through decrypt" do

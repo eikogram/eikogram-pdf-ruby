@@ -77,9 +77,9 @@ module Eikogram
 
           @reader_handler ||= begin
             trailer = document.trailer
-            encrypt_dict = document.resolve(trailer[:Encrypt])
+            encrypt_dict = Eikogram::Pdf::Encryption.dictionary_for(document)
             handler = Eikogram::Pdf::Encryption::StandardSecurityHandler.new(
-              { Encrypt: encrypt_dict.value, ID: trailer[:ID] }
+              { Encrypt: encrypt_dict, ID: trailer[:ID] }
             )
             password = document.config["encryption.password"] || ""
             unless handler.verify_user_password?(password)
