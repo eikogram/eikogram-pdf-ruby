@@ -25,6 +25,13 @@ RSpec.describe "pdf-testsuite corpus" do
 
   Dir.glob("**/*.pdf", base: PDF_TESTSUITE_CORPUS).each do |file|
     case file
+    when "pdf20/encrypted-aes-256.pdf"
+      it "rejects #{file} when the default password fails verification" do
+        Eikogram::Pdf.open(File.join(PDF_TESTSUITE_CORPUS, file)) do |document|
+          expect { Eikogram::Pdf::Validator.validate(document) }
+            .to raise_error(Eikogram::Pdf::EncryptionError, "document is encrypted and the password does not verify")
+        end
+      end
     when "synthetic/malformed-number.pdf", "synthetic/missing-startxref.pdf", "synthetic/unterminated-string.pdf"
       it "rejects #{file} during validation after recovery finds no catalog" do
         Eikogram::Pdf.open(File.join(PDF_TESTSUITE_CORPUS, file)) do |document|

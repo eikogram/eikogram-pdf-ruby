@@ -142,17 +142,16 @@ module Eikogram
           V5Writer.aes_ecb_decrypt(ue, intermediate)
         end
 
-        def compute_object_key(oid, gen)
+        # ISO 32000, Algorithm 1: append the low three object bytes
+        # and two generation bytes, both least-significant byte first.
+        def compute_object_key(oid, gen, method = str_crypt_method)
           return compute_object_key_v5(oid, gen) if @version >= 5
 
           md5 = Digest::MD5.new
           md5.update(@key)
-          md5.update([oid].pack("V"))
+          md5.update([oid].pack("V")[0, 3])
           md5.update([gen].pack("v"))
-
-          if @version >= 4
-            md5.update("\xAA")
-          end
+          md5.update("sAlT") if method == :aes
 
           md5.digest[0, [@key_length + 5, 16].min]
         end
@@ -163,15 +162,7 @@ module Eikogram
         end
 
         def encrypt_data(data, oid, gen)
-          return data unless @key
-
-          obj_key = compute_object_key(oid, gen)
-
-          if @version >= 4
-            encrypt_aes_cbc(data, obj_key)
-          else
-            encrypt_rc4(data, obj_key)
-          end
+          encrypt_with(str_crypt_method, data, oid, gen)
         end
 
         # Direction-aware entry points (s7.6.3.2 Table 21): streams
@@ -228,7 +219,7 @@ module Eikogram
         def encrypt_with(method, data, oid, gen)
           return data if method == :identity || @key.nil?
 
-          obj_key = compute_object_key(oid, gen)
+          obj_key = compute_object_key(oid, gen, method)
           case method
           when :aes256, :aes then encrypt_aes_cbc(data, obj_key)
           else encrypt_rc4(data, obj_key)
@@ -238,7 +229,7 @@ module Eikogram
         def decrypt_with(method, data, oid, gen)
           return data if method == :identity || @key.nil?
 
-          obj_key = compute_object_key(oid, gen)
+          obj_key = compute_object_key(oid, gen, method)
           case method
           when :aes256, :aes then decrypt_aes_cbc(data, obj_key)
           else decrypt_rc4(data, obj_key)
@@ -246,15 +237,7 @@ module Eikogram
         end
 
         def decrypt_data(data, oid, gen)
-          return data unless @key
-
-          obj_key = compute_object_key(oid, gen)
-
-          if @version >= 4
-            decrypt_aes_cbc(data, obj_key)
-          else
-            decrypt_rc4(data, obj_key)
-          end
+          decrypt_with(str_crypt_method, data, oid, gen)
         end
 
         private
@@ -339,30 +322,9 @@ module Eikogram
         end
       end
 
-      # Minimal RC4 implementation
-      class RC4Impl
-        def initialize(key)
-          @s = (0..255).to_a
-          j = 0
-          key.bytes.each_with_index do |_b, i|
-            j = (j + @s[i] + key.getbyte(i % key.bytesize)) & 0xFF
-            @s[i], @s[j] = @s[j], @s[i]
-          end
-          @i = @j = 0
-        end
-
-        def process(data, _xor = nil)
-          result = data.dup.force_encoding(Encoding::BINARY)
-          result.bytes.each_with_index do |_b, idx|
-            @i = (@i + 1) & 0xFF
-            @j = (@j + @s[@i]) & 0xFF
-            @s[@i], @s[@j] = @s[@j], @s[@i]
-            k = @s[(@s[@i] + @s[@j]) & 0xFF]
-            result.setbyte(idx, result.getbyte(idx) ^ k)
-          end
-          result
-        end
-      end
+      # Keep the writer's existing constant while using the same full
+      # 256-step key schedule as password verification.
+      RC4Impl = RC4
     end
   end
 end
