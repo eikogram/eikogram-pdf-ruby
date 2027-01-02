@@ -178,13 +178,7 @@ module Eikogram
             user_password: user_pw, owner_password: owner_pw,
             permissions: p_bits, id: id0
           )
-          dict = handler.encrypt_dict
-          register({ Filter: :Standard, V: dict[:V], R: dict[:R],
-                     Length: dict[:Length], P: p_bits,
-                     O: dict[:O], U: dict[:U], UE: dict[:UE],
-                     OE: dict[:OE], Perms: dict[:Perms] },
-                   user_password: user_pw,
-                   prebuilt_handler: handler)
+          register(handler.encrypt_dict, user_password: user_pw, prebuilt_handler: handler)
         end
 
         # Compute the /O entry per Algorithm 3 (owner password hash).

@@ -96,10 +96,10 @@ module Eikogram
           stored_hash = u_entry.byteslice(0, 32)
           return false unless candidate[0, 32] == stored_hash
 
-          # Password verified — derive and stash the file key so the
-          # handler is immediately usable for decrypt/encrypt.
+          # A matching /U alone cannot decrypt the document without the
+          # file key wrapped in /UE.
           @key = compute_encryption_key_v5(password)
-          true
+          !@key.nil?
         end
 
         def compute_encryption_key(password)
@@ -132,7 +132,7 @@ module Eikogram
 
         def compute_encryption_key_v5(password)
           ue = @encrypt[:UE]
-          return unless ue && ue.bytesize == 32
+          return unless ue.is_a?(String) && ue.bytesize == 32
 
           V5Writer.derive_file_key_v5(password: password.to_s, u_entry: @encrypt[:U], ue: ue, revision: @revision)
         end

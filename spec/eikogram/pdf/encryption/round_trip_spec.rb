@@ -33,6 +33,29 @@ RSpec.describe "encrypted round trip" do
     expect(write_and_reopen(reopened, password: "reader").metadata[:Title]).to eq("confidential title")
   end
 
+  it "declares AESV3 for both strings and streams in AES-256 files written by the Ruby API" do
+    doc = build_document(title: "confidential title")
+    doc.encrypt!(user_password: "reader", bits: 256)
+    reopened = write_and_reopen(doc, password: "reader")
+    dictionary = reopened.resolve(reopened.trailer[:Encrypt]).value
+
+    expect(dictionary).to include(StmF: :StdCF, StrF: :StdCF)
+    expect(dictionary.dig(:CF, :StdCF)).to include(CFM: :AESV3, Length: 32)
+  end
+
+  it "keeps the document encrypted if the password matches but /UE is missing" do
+    doc = build_document(title: "confidential title")
+    doc.encrypt!(user_password: "reader", bits: 256)
+    reopened = write_and_reopen(doc, password: "reader")
+    encrypt = reopened.trailer.fetch(:Encrypt)
+    reopened.resolve(encrypt).value.delete(:UE)
+
+    expect { reopened.decrypt! }.to raise_error(Eikogram::Pdf::EncryptionError)
+    expect(reopened.trailer[:Encrypt]).to eq(encrypt)
+    expect(reopened.config["encryption.password"]).to eq("reader")
+    expect { reopened.metadata[:Title] }.to raise_error(Eikogram::Pdf::EncryptionError)
+  end
+
   [256, 128, 40].each do |bits|
     describe "#{bits}-bit" do
       it "preserves unread strings and streams when changing the password and cipher" do

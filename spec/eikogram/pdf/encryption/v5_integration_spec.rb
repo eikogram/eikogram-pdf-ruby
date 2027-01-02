@@ -32,6 +32,16 @@ RSpec.describe Eikogram::Pdf::Encryption::StandardSecurityHandler do
       end
     end
 
+    { empty: "".b, short: "x" * 31, long: "x" * 33, non_string: 32 }.each do |kind, ue|
+      it "rejects a matching /U when /UE is #{kind.to_s.tr('_', '-')}" do
+        writer = described_class.for_v5(user_password: "reader", owner_password: "owner")
+        handler = described_class.new({ Encrypt: writer.encrypt_dict.merge(UE: ue) })
+
+        expect(handler.verify_user_password?("reader")).to be(false)
+        expect(handler.key).to be_nil
+      end
+    end
+
     describe ".for_v5" do
       it "writes the little-endian permissions and metadata marker into /Perms" do
         handler = described_class.for_v5(user_password: "reader", owner_password: "owner", permissions: -44)
