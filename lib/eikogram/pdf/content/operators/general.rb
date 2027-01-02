@@ -38,12 +38,14 @@ module Eikogram
               line_matrix: Eikogram::Pdf::Model::Matrix.identity
             )
             processor.update_graphics_state(text_state: ts)
+            processor.begin_text
           end
           register
         end
 
         class EndText < NoArg
           def self.name; "ET"; end
+          def self.invoke(processor, *); processor.end_text; end
           register
         end
       end

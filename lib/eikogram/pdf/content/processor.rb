@@ -127,9 +127,10 @@ module Eikogram
           ts = ts.with(leading: -ty.to_f) if set_leading && neg_leading
           ts = ts.with(leading: ty.to_f) if set_leading && !neg_leading
           translation = Eikogram::Pdf::Model::Matrix.translate(tx.to_f, ty.to_f)
-          new_line = translation * ts.line_matrix
-          new_text = translation * ts.text_matrix
-          update_text_state(line_matrix: new_line, text_matrix: new_text, leading: ts.leading)
+          # Td moves in text space from the line origin, discarding any
+          # advance made by the previous text-showing operators.
+          new_line = ts.line_matrix * translation
+          update_text_state(line_matrix: new_line, text_matrix: new_line, leading: ts.leading)
         end
 
         def set_text_matrix(m)
@@ -194,6 +195,8 @@ module Eikogram
         def end_compatibility; end
         def glyph_width(_wx, _wy, _bounding_box = nil); end
 
+        def begin_text; end
+        def end_text; end
         def show_text(_str); end
         def show_text_array(_array); end
         def paint_path(fill:, stroke:, close:, rule:); end
@@ -230,14 +233,18 @@ module Eikogram
         # geometry accessors. Subclasses override to render or extract.
         def inline_image(_image); end
 
+        # Called while the stream that issued the warning is still active.
+        def unsupported_operator(_warning); end
+
         private
 
         def walk(io_or_string)
           parser = Parser.parse(io_or_string, config: @config)
           parser.each_invocation do |op_class, operands|
             if op_class.is_a?(Operator::Unknown)
-              @warnings << UnsupportedOperator.new(operator: op_class.name, page: @warning_page,
-                                                   offset: op_class.offset)
+              warning = UnsupportedOperator.new(operator: op_class.name, page: @warning_page, offset: op_class.offset)
+              @warnings << warning
+              unsupported_operator(warning)
               next
             end
 
@@ -263,20 +270,21 @@ module Eikogram
           warn_xobject(name, :unreadable)
         end
 
-        def paint_form(name, form, fields)
+        def paint_form(name, form, fields, initial_state: @graphics_state)
           identity = form_identity(form)
           guard_form_recursion(identity)
           content = form_content(form)
           return warn_xobject(name, :unreadable) unless content
 
           charge_content_bytes(content.bytesize)
-          draw_form(identity, fields, content)
+          draw_form(identity, fields, content, initial_state)
         end
 
-        def draw_form(identity, fields, content)
+        def draw_form(identity, fields, content, initial_state)
           saved = [@graphics_state, @state_stack, @current_path, @pending_clip, @resources]
           @form_stack.push(identity)
           begin
+            @graphics_state = initial_state
             @state_stack = []
             @current_path = []
             @pending_clip = nil

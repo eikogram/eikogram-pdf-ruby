@@ -101,6 +101,16 @@ RSpec.describe Eikogram::Pdf::Content::Processor do
     expect(recorder.graphics_state.line_width).to eq(1.0)
   end
 
+  it "starts each text line from the transformed line matrix even after a glyph advance" do
+    recorder.process("BT 2 0 0 3 10 20 Tm")
+    recorder.update_text_state(text_matrix: Eikogram::Pdf::Model::Matrix.translate(99, 99))
+    recorder.process("5 -2 TD T* ET")
+    text = recorder.graphics_state.text_state
+    expect(text.leading).to eq(2)
+    expect(text.line_matrix.to_a).to eq([2, 0, 0, 3, 20, 8])
+    expect(text.text_matrix).to eq(text.line_matrix)
+  end
+
   it "enforces the supplied nesting limit when processing content" do
     config = Eikogram::Pdf::Configuration.new("parser.max_nesting_depth" => 1)
     processor = described_class.new(config: config)

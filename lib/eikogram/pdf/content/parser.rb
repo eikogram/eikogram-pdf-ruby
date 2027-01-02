@@ -25,6 +25,23 @@ module Eikogram
           new(Eikogram::Pdf::Source::Tokenizer.new(io), config: config)
         end
 
+        # A percent on the final line can also be literal text or image
+        # data. In those cases a token consumes it before we reach EOF.
+        def self.trailing_comment?(bytes, config:)
+          marker = bytes.rindex("%")
+          return false unless marker && !bytes.index("\n", marker)
+          return true unless bytes.include?("(") || bytes.include?("BI")
+
+          parser = parse(bytes, config: config)
+          while parser.tokenizer.pos <= marker
+            token = parser.tokenizer.next_token
+            return true unless token
+
+            parser.parse_inline_image if token.type == :keyword && token.value == "BI"
+          end
+          false
+        end
+
         # Yields (operator_class, operands) pairs. Returns an Enumerator
         # if no block.
         #

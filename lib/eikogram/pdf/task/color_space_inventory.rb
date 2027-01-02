@@ -41,8 +41,7 @@ module Eikogram
           entries.values
         end
 
-        private
-
+        # Describe one selected colour space without scanning other page resources.
         def describe(name, value)
           entry = Entry.new(name: name.to_s.dup.freeze, page_indices: [])
           parts = parts_of(value)
@@ -53,6 +52,8 @@ module Eikogram
           # Keep the resource visible even if an object cannot be read.
           entry
         end
+
+        private
 
         def fill(entry, family, parts)
           entry.components = DEVICE_COMPONENTS[family]

@@ -250,6 +250,53 @@ colour space or XObject once. ICC, Separation and DeviceN spaces also fill
 their `base`. Forms report `bbox` and their transparency `group`.
 `page_indices` are zero-based.
 
+## Comparing page fidelity
+
+Call `page.fidelity` before and after a transformation to compare the
+channels used by the drawing. Each call walks the page, invoked forms,
+soft-mask groups, selected patterns and shown Type 3 glyph procedures.
+The returned frozen hash lists
+`:fonts`, `:color_spaces` and `:transparency_groups` once per distinct
+selection, sorted by resource path and description. A `:resource` path
+of `[:Stamp, :F1]` identifies font `/F1` inside form `/Stamp`. An empty
+path refers to the page itself. Device colour selections use the active
+resource dictionary's `/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK`
+substitution when present. Painting with the initial fill or stroke
+records `DeviceGray` or its `/DefaultGray` substitution. Blank pages and
+clipping alone do not select a colour. Inline images expand colour
+abbreviations, including the base of an Indexed space.
+
+Each pattern selected by `scn` or `SCN` appears in `:color_spaces` with
+its resource path and `:pattern_type`. The walk inspects one tiling cell
+per selection, so `[:P1, :F1]` identifies a font inside pattern `/P1`.
+A cell starts with the graphics state at entry to the parent stream
+and applies the pattern matrix. An uncoloured cell uses the caller's
+supplied colour for both fill and stroke. Shading patterns report the
+shading's colour space just as `sh` does.
+
+For Type 3 fonts, the walk uses the font encoding to look up each shown
+character in `/CharProcs`. A path of `[:T3, :a, :Sp]` identifies colour
+space `/Sp` used by glyph `/a` of font `/T3`. Glyph clips include the
+font and text transforms.
+
+`:clipping_paths` and `:unsupported_operators` preserve drawing order and
+repetitions. Each vector clip records its winding rule, path commands and
+the transformation matrix in effect at each command. Form and cell bounding boxes
+also contribute clips. Text shown in rendering modes 4–7 contributes a
+single `kind: :text` clip per text object at `ET`. Its `runs` describe the
+glyphs through the text state, matrices and `items` (hexadecimal character
+codes interleaved with numeric spacing adjustments). Numeric `TJ` adjustments
+also shift subsequent runs along the font's writing direction, even when
+the array contains no glyphs. For simple fonts, the walk uses declared
+`/Widths`, character spacing and word spacing to advance into subsequent
+runs, including across font changes. Horizontal scaling applies only to
+horizontal advances. Each unsupported operator carries its name and byte offset
+within the decoded page, form, pattern or glyph content. For a page with
+multiple content streams, the walk keeps drawing state across streams and
+inserts a newline to separate adjacent tokens or end a trailing comment. Page
+offsets include those separators. Calling `page.decoded_content` without
+options still returns the original concatenated bytes.
+
 ## Walking Content with a Processor (gs, sh, Do)
 
 `Content::Processor` walks a content stream, keeps the graphics state, and

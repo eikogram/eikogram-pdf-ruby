@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-autoload :Pdfrb, "pdfrb/projection"
+autoload :Pdfrb, "pdfrb"
 
 module Eikogram
   module Pdf
@@ -30,6 +30,7 @@ module Eikogram
     autoload :Arlington, "eikogram/pdf/arlington"
     autoload :Filter, "eikogram/pdf/filter"
     autoload :Content, "eikogram/pdf/content"
+    autoload :Fidelity, "eikogram/pdf/fidelity"
     autoload :Encryption, "eikogram/pdf/encryption"
     autoload :DigitalSignature, "eikogram/pdf/digital_signature"
 
