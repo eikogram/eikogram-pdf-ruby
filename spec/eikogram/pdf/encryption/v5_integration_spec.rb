@@ -5,7 +5,20 @@ require "openssl"
 
 RSpec.describe Eikogram::Pdf::Encryption::StandardSecurityHandler do
   describe "V5 integration" do
+    it "verifies the empty user password on an independently written R6 document" do
+      root = Gem.loaded_specs.fetch("pdf-testsuite").full_gem_path
+      Eikogram::Pdf.open(File.join(root, "corpus/pdf20/encrypted-aes-256.pdf")) do |document|
+        handler = described_class.new(document.trailer)
+        expect(handler.verify_user_password?("")).to be true
+      end
+    end
+
     describe ".for_v5" do
+      it "uses the file key directly for AESV3 regardless of object number or generation" do
+        handler = described_class.for_v5(user_password: "user", owner_password: "owner")
+        expect(handler.compute_object_key(19, 3)).to eq(handler.key)
+      end
+
       it "builds a handler with the right /Encrypt dict shape" do
         handler = described_class.for_v5(user_password: "user", owner_password: "owner")
         dict = handler.encrypt_dict

@@ -47,15 +47,15 @@ module Eikogram
                                            validation_salt: u_validation_salt,
                                            key_salt: u_key_salt)
           o_entry = V5Writer.build_o_entry(owner_password: owner_password.to_s,
-                                           user_password: user_password.to_s,
+                                           u_entry: u_entry,
                                            validation_salt: o_validation_salt,
                                            key_salt: o_key_salt)
 
           u_intermediate = V5Writer.hash_v5(user_password.to_s, u_key_salt)
-          ue = V5Writer.aes_ecb_encrypt(file_key, u_intermediate)
+          ue = V5Writer.encrypt_file_key(file_key, u_intermediate)
 
-          o_intermediate = V5Writer.hash_v5(owner_password.to_s + user_password.to_s, o_key_salt)
-          oe = V5Writer.aes_ecb_encrypt(file_key, o_intermediate)
+          o_intermediate = V5Writer.hash_v5(owner_password.to_s, o_key_salt, u_entry)
+          oe = V5Writer.encrypt_file_key(file_key, o_intermediate)
 
           perms_plain = "#{[permissions & 0xFFFFFFFF, 0xFFFFFFFF].pack('VV')}T#{SecureRandom.random_bytes(7)}"
 
@@ -127,19 +127,11 @@ module Eikogram
           hash[0, @key_length]
         end
 
-        # V5 key derivation: SHA-256 of (password + key_salt) gives an
-        # intermediate hash. AES-ECB-decrypt /UE with the intermediate
-        # to recover the file encryption key.
         def compute_encryption_key_v5(password)
-          u_entry = @encrypt[:U] || "".b
-          _hash, _vsalt, key_salt = V5Writer.extract_v5_salts(u_entry)
-          return nil unless key_salt
+          ue = @encrypt[:UE]
+          return unless ue && ue.bytesize == 32
 
-          intermediate = V5Writer.hash_v5(password.to_s, key_salt)
-          ue = @encrypt[:UE] || "".b
-          return nil if ue.bytesize != 32
-
-          V5Writer.aes_ecb_decrypt(ue, intermediate)
+          V5Writer.derive_file_key_v5(password: password.to_s, u_entry: @encrypt[:U], ue: ue)
         end
 
         # ISO 32000, Algorithm 1: append the low three object bytes
@@ -156,9 +148,9 @@ module Eikogram
           md5.digest[0, [@key_length + 5, 16].min]
         end
 
-        # V5 per-object key: SHA-256 of (file_key || oid_le32 || gen_le32).
-        def compute_object_key_v5(oid, gen)
-          Digest::SHA256.digest(@key + [oid].pack("V") + [gen].pack("V"))
+        # AESV3 uses the file key directly for every string and stream.
+        def compute_object_key_v5(_oid, _gen)
+          @key
         end
 
         def encrypt_data(data, oid, gen)
